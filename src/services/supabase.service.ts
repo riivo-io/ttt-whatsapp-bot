@@ -1476,13 +1476,6 @@ class SupabaseService {
         return ((data as { phone_number: string }[] | null) ?? []).map((r) => r.phone_number);
     }
 
-    /** The numbers of a contact's claim conversations, the latest first (the user, 30 Nov 2026: Tina's follow-up on a broker's list). */
-    async claimConversationPhonesFor(contactId: string): Promise<string[]> {
-        const { data, error } = await this.client.from('claim_conversations').select('phone_number').eq('contact_id', contactId).order('updated_at', { ascending: false });
-        if (error) throw new Error(`[Supabase] claimConversationPhonesFor: ${error.message}`);
-        return ((data as { phone_number: string }[] | null) ?? []).map((r) => r.phone_number);
-    }
-
     async saveClaimConversation(row: Omit<ClaimConversationRow, 'created_at' | 'updated_at'>): Promise<void> {
         const { error } = await this.client
             .from('claim_conversations')

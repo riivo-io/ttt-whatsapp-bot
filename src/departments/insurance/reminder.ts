@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/reminder.ts (commit a9bd6c7). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/reminder.ts (commit 77e0dc0). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5212: every morning, a client whose claim still needs something is sent the list again, so the claim doesn't
 // stall on the client's side. The host calls remindTurn() once per client, at 08:00 South African time. What's needed
@@ -77,12 +77,6 @@ export interface ReminderSettings extends ClaimSettings {
   missingTemplate?: boolean;
   /** The email agent's run: only the client's email claims are looked at. WhatsApp claims and their broker steps are Tina's. */
   emailOnly?: boolean;
-  /**
-   * The user (30 Nov 2026): the broker confirmed a list of what is outstanding on this claim, where there was nothing before
-   * (outstanding.ts): Tina follows up on it now, not the next morning. Only this claim, whatever the day or the clock, and even
-   * if it was reminded today; no broker step. The client's opt-out, a dispute and an open "which claim?" still hold it back.
-   */
-  followUp?: { claimId: string };
 }
 export const REMINDER_SETTINGS_DEFAULTS = { fromDay: 1, brokerAlertDays: 5, stopAfterDays: 10 } as const;
 
@@ -106,12 +100,6 @@ const atFormStage = (status: ClaimStatus) => (FORM_STAGES as readonly string[]).
  */
 export const SIGNED_STAGES = [...FORM_STAGES, 'Pack complete', 'Submitted to insurer', 'Under assessment'] as const satisfies readonly ClaimStatus[];
 const atSignedStage = (status: ClaimStatus) => (SIGNED_STAGES as readonly string[]).includes(status);
-
-/**
- * Nothing more is needed from the client: the claim is marked evidence complete. The user (30 Nov 2026): unless the broker
- * confirmed a list with something on it (outstanding.ts), which is then what decides, item by item.
- */
-const finished = (claim: Pick<FollowOnClaim, 'evidenceComplete' | 'facts'>) => !!claim.evidenceComplete && !claim.facts.outstanding?.items.length;
 
 /** The latest the client did anything on a claim: wrote to TTT (`heard`), or saved a screen of its form. */
 export function lastActivity(heard: string | undefined, answers: ClaimAnswers): string | undefined {
@@ -204,19 +192,6 @@ const sastSunday = (now: Date) => new Date(now.getTime() + 2 * HOUR).getUTCDay()
 export const quietDays = (lastHeard: string, now: Date) =>
   Math.round((Date.parse(sastDate(now.toISOString())) - Date.parse(sastDate(lastHeard))) / DAY);
 
-/**
- * The user (30 Nov 2026): the reminder clock of a claim whose outstanding list the broker confirmed (outstanding.ts): from the
- * later of the client's last activity and the Confirm, so a list confirmed on a claim the client left days ago is chased from
- * day 1 again, with the broker's steps on days 5 and 10 after it.
- */
-export function clockFrom(activity: string | undefined, confirmedOn: string | undefined): string | undefined {
-  if (!confirmedOn) return activity;
-  return !activity || Date.parse(confirmedOn) > Date.parse(activity) ? confirmedOn : activity;
-}
-
-/** Sent now, whatever the day: a follow-up the broker asked for (ReminderSettings.followUp). */
-const NOW: Today = { ok: true };
-
 /** Whether this morning is a reminder day, from when the client last wrote about an open claim. Pure. */
 export function reminderToday(lastHeard: string | undefined, now: Date, settings: ReminderSettings = {}):
   { ok: true } | { ok: false; skipped: ReminderSkip } {
@@ -255,11 +230,10 @@ export async function remindTurn(
   ports: ReminderPorts, conv: Conversation, state: ResumeState, contactId: string, now: Date, settings: ReminderSettings = {},
 ): Promise<{ state: ResumeState; outcomes: ReminderOutcome[]; lastSent?: string }> {
   const at = now.toISOString();
-  const all = (await ports.openClaimsForClient(contactId)).filter((c) => isOpenClaim(c.status));
-  const heard = all.map((c) => c.lastClientMessageOn).filter((d): d is string => !!d).sort().at(-1);
-  // A follow-up the broker asked for is about one claim (ReminderSettings.followUp): the others wait for the morning.
-  const only = settings.followUp?.claimId;
-  const open = only ? all.filter((c) => c.id === only) : all;
+  const open = (await ports.openClaimsForClient(contactId)).filter((c) => isOpenClaim(c.status));
+  const heard = open.map((c) => c.lastClientMessageOn).filter((d): d is string => !!d).sort().at(-1);
+  const today = reminderToday(heard, now, settings);
+  const step = brokerStep(heard, now, settings);
 
   const outcomes: ReminderOutcome[] = [];
   const reminded: Array<{ ctx: Parameters<typeof resumeMissing>[0]; missing: ReturnType<typeof resumeMissing> }> = [];
@@ -284,10 +258,6 @@ export async function remindTurn(
       if (r?.sent && r.reminded) { lastSent = r.sent; reminded.push(r.reminded); }
       continue;
     }
-    // The user (30 Nov 2026): a list the broker confirmed restarts this claim's clock (clockFrom).
-    const clock = clockFrom(heard, o.outstandingOn);
-    const today = only ? NOW : reminderToday(clock, now, settings);
-    const step = only ? null : brokerStep(clock, now, settings);
     // The user (18 Nov 2026): the client stopped the reminders on this claim (optout.ts). The broker's steps below still go.
     const when: Today = !today.ok ? today
       : o.remindersOff ? { ok: false, skipped: 'opted-out' }
@@ -296,11 +266,11 @@ export async function remindTurn(
       : state.pending ? { ok: false, skipped: 'question-open' }
       : !settings.template ? { ok: false, skipped: 'no-template' }
       : today;
-    const due = step && (await brokerDue(ports, o.id, step, clock!)) ? step : undefined;
+    const due = step && (await brokerDue(ports, o.id, step, heard!)) ? step : undefined;
     if (!when.ok && !due) { outcomes.push({ reference: o.reference, skipped: when.skipped }); continue; }
 
     const claim = await ports.loadClaim(o.id);
-    if (finished(claim)) { outcomes.push({ reference: o.reference, skipped: 'nothing-needed' }); continue; }
+    if (claim.evidenceComplete) { outcomes.push({ reference: o.reference, skipped: 'nothing-needed' }); continue; }
     const form: StoredClaimForm = claim.claimFormId
       ? await ports.claimForm(claim.claimFormId)
       : (await ports.activeClaimForm(claim.providerId, claim.claimType)) ?? (await ports.genericClaimForm());
@@ -316,7 +286,7 @@ export async function remindTurn(
         kind: 'Follow-up', department: DEPARTMENT, owner: claim.owner, regarding: { table: 'riivo_claim', id: claim.id }, contactId: claim.contactId,
         channel, at,
         detail: wording.render({
-          reference: claim.reference, days: quietDays(clock!, now), lines,
+          reference: claim.reference, days: quietDays(heard!, now), lines,
           stopAfterDays: settings.stopAfterDays ?? REMINDER_SETTINGS_DEFAULTS.stopAfterDays,
         }),
         template: { name: wording.name, version: wording.version },
@@ -324,7 +294,7 @@ export async function remindTurn(
     }
     const broker = due ? { broker: due } : {};
     if (!when.ok) { outcomes.push({ reference: o.reference, skipped: when.skipped, ...broker }); continue; }
-    const last = only ? null : await ports.lastReminderOn(o.id);
+    const last = await ports.lastReminderOn(o.id);
     if (last && sastDate(last) === sastDate(at)) { outcomes.push({ reference: o.reference, skipped: 'reminded-today', ...broker }); continue; }
 
     // TTTFG-4830 (29 Oct 2026): named as Tina names it back on the claim ("your all risk claim", A6).
@@ -359,10 +329,10 @@ export async function remindTurn(
   }
 
   // One claim reminded on WhatsApp, and all its questions asked: the conversation goes back on its list.
-  const single = reminded.length === 1 ? reminded[0] : undefined;
+  const only = reminded.length === 1 ? reminded[0] : undefined;
   // Not while a guided form is open (TTTFG-5562): the client is still on it, and its Submit carries on from that phase.
-  if (single && single.missing.every(chased) && state.followOn?.phase !== 'form') {
-    const followOn = stillNeedState({ now }, resumeFollowOn(single.ctx, true), single.missing);
+  if (only && only.missing.every(chased) && state.followOn?.phase !== 'form') {
+    const followOn = stillNeedState({ now }, resumeFollowOn(only.ctx, true), only.missing);
     return { state: { followOn, pending: null }, outcomes, lastSent };
   }
   return { state, outcomes, lastSent };
@@ -507,16 +477,16 @@ async function remindSigned(
   const at = now.toISOString();
   const email = o.channel === 'Email';
   const claim = await ports.loadClaim(o.id);
-  if (claim.signatureStatus !== 'Signed' || finished(claim)) return null;
+  if (claim.signatureStatus !== 'Signed' || claim.evidenceComplete) return null;
   const form: StoredClaimForm = claim.claimFormId
     ? await ports.claimForm(claim.claimFormId)
     : (await ports.activeClaimForm(claim.providerId, claim.claimType)) ?? (await ports.genericClaimForm());
   const ctx = { claim, form, now, warningDays: settings.notificationWarningDays ?? CLAIM_SETTINGS_DEFAULTS.notificationWarningDays };
   const missing = resumeMissing(ctx);
   if (!missing.length) return { outcome: { reference: o.reference, skipped: 'nothing-needed' }};
-  const mine = clockFrom(lastActivity(heard, claim.answers), claim.facts.outstanding?.confirmedOn);
-  const today = settings.followUp ? NOW : reminderToday(mine, now, settings);
-  const step = settings.followUp ? null : brokerStep(mine, now, settings);
+  const mine = lastActivity(heard, claim.answers);
+  const today = reminderToday(mine, now, settings);
+  const step = brokerStep(mine, now, settings);
   const when: Today = !today.ok ? today
     : o.remindersOff ? { ok: false, skipped: 'opted-out' }
     : email ? (ports.email ? today : { ok: false, skipped: 'no-email-sender' })
@@ -538,7 +508,7 @@ async function remindSigned(
   const broker = due ? { broker: due } : {};
   const skip = (skipped: ReminderSkip) => ({ outcome: { reference: o.reference, skipped, ...broker }});
   if (!when.ok) return skip(when.skipped);
-  const last = settings.followUp ? null : await ports.lastReminderOn(o.id);
+  const last = await ports.lastReminderOn(o.id);
   if (last && sastDate(last) === sastDate(at)) return skip('reminded-today');
   const label = `${claimWords(claim.claimType)} claim (${claim.reference})`;
   const row = { ...base, kind: 'Created' } as const;
@@ -566,46 +536,10 @@ async function remindSigned(
   return { outcome: { reference: o.reference, sent: 'template', lines, ...broker }, sent: msg.text, reminded: { ctx, missing } };
 }
 
-/** A claim whose broker asked for a follow-up now (outstanding.ts FOLLOW_UP_COLUMN): the stamp, as the claim holds it. */
-export interface FollowUpDue { claimId: string; contactId: string; at: string; channel: 'WhatsApp' | 'Email' }
-
-export interface FollowUpPorts {
-  /** The claims with the stamp, oldest first. */
-  followUpsDue(): Promise<FollowUpDue[]>;
-  /**
-   * Clears the claim's stamp if it is still `at`. True: this run took it, and sends. False: another run did, or the broker
-   * confirmed again since (that newer stamp is the one to send for). Taken before the send, so a follow-up goes at most once;
-   * one that fails is the next morning reminder's (the clock started again at Confirm).
-   */
-  takeFollowUp(claimId: string, at: string): Promise<boolean>;
-}
-
 export interface EmailReminderPorts extends ReminderPorts {
   email: ReminderEmailPort;
   /** The clients with an email claim at a reminded status. */
   emailClaimClients(): Promise<string[]>;
-}
-
-/**
- * The user (30 Nov 2026): the email agent's part of a follow-up the broker asked for on the pack step: an email claim's list goes
- * to the client now, as the morning reminder email (ReminderSettings.followUp). Tina sends the WhatsApp claims'. Run every few
- * minutes. One claim's failure doesn't stop the others.
- */
-export async function followUpEmailClaims(ports: EmailReminderPorts & FollowUpPorts, now: Date, settings: ReminderSettings = {}) {
-  const counts = { due: 0, sent: 0, skipped: 0, failed: 0 };
-  const errors: Array<{ claimId: string; error: string }> = [];
-  for (const due of (await ports.followUpsDue()).filter((d) => d.channel === 'Email')) {
-    counts.due++;
-    try {
-      if (!(await ports.takeFollowUp(due.claimId, due.at))) continue;
-      const { outcomes } = await remindTurn(ports, NO_CONVERSATION, NO_RESUME_STATE, due.contactId, now, { ...settings, emailOnly: true, followUp: { claimId: due.claimId } });
-      if (outcomes.some((o) => 'sent' in o)) counts.sent++; else counts.skipped++;
-    } catch (e) {
-      counts.failed++;
-      errors.push({ claimId: due.claimId, error: String((e as Error)?.message ?? e).slice(0, 200) });
-    }
-  }
-  return { counts, errors };
 }
 
 /** AC 2: there is no conversation on an email claim, and emailOnly keeps remindTurn off the WhatsApp parts. */
