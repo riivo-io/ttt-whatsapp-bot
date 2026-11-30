@@ -153,8 +153,9 @@ function dataverse(stats: CrmStats): Dv {
 
 const graph: Graph = async (method, path, body, contentType) => {
     const token = await appToken(process.env.GRAPH_TENANT_ID || '', process.env.GRAPH_CLIENT_ID || '', process.env.GRAPH_CLIENT_SECRET || '', 'https://graph.microsoft.com/.default');
+    // A file sent in one call gets a second more for every 250 kB on top of the usual limit (25 MB: about two more minutes).
     return fetch(path.startsWith('https://') ? path : `https://graph.microsoft.com/v1.0${path}`, {
-        method, body, signal: AbortSignal.timeout(DEADLINE_MS), headers: { Authorization: `Bearer ${token}`, ...(contentType ? { 'Content-Type': contentType } : {}) },
+        method, body, signal: AbortSignal.timeout(DEADLINE_MS + Math.ceil((body?.length ?? 0) / 250_000) * 1000), headers:{ Authorization: `Bearer ${token}`, ...(contentType ? { 'Content-Type': contentType } : {}) },
     });
 };
 

@@ -12,7 +12,7 @@ import { claimFormPage } from '../../src/claimform/page';
 import { PHOTO_JS, sniffFile, UPLOAD_MAX_BYTES } from '../../src/claimform/photo';
 import { captureDate } from '../../src/departments/insurance/exif';
 import { claimFormRouter, type ClaimFormSession } from '../../src/routes/claimForm.route';
-import { uploadInChunks, SIMPLE_UPLOAD_MAX, type Graph } from '../../src/services/claimsDemoWiring';
+import { claimFolders, uploadInChunks, SIMPLE_UPLOAD_MAX, type DemoChannels, type Graph } from '../../src/services/claimsDemoWiring';
 
 const INPUT = { claimId: 'claim-1', phone: '27820000000', contactId: 'contact-1' };
 const deps = (): GuidedLinkDeps => ({ store: memoryLinkStore(), publicUrl: 'https://tina.example', now: () => new Date() });
@@ -340,7 +340,31 @@ test('a file over what one call takes goes into SharePoint in pieces, each said 
     assert.ok(puts.every((p) => p.url === 'https://upload.example/session/abc' && p.auth === null), 'the address is already authorised: no token goes to it');
     assert.ok(puts.every((p) => p.size % (320 * 1024) === 0 || p.range.endsWith(`-${SIZE - 1}/${SIZE}`)), 'every piece but the last is a multiple of 320 KiB');
     assert.match(sessionBodies[0], /"@microsoft.graph.conflictBehavior":"rename"/);
-    assert.ok(SIMPLE_UPLOAD_MAX < 4 * 1024 * 1024, 'under the 4 MB Graph documents for one call');
+});
+
+test('a computer\'s 5 MB PDF goes into the claim folder in one call, as every file Tina takes does (30 Nov 2026)', async () => {
+    // The upload session was refused piece by piece against DEV SharePoint; one PUT of the same 5 MB went in.
+    assert.equal(SIMPLE_UPLOAD_MAX, 250 * 1024 * 1024, "Graph's documented limit for one call");
+    assert.ok(UPLOAD_MAX_BYTES < SIMPLE_UPLOAD_MAX, 'the most the form takes goes in one call');
+    const calls: Array<{ method: string; path: string; size: number; type?: string }> = [];
+    const graph: Graph = async (method, path, body, contentType) => {
+        calls.push({ method, path, size: body?.length ?? 0, type: contentType });
+        if (path.startsWith('/sites/') && !path.includes('/drives')) return new Response(JSON.stringify({ id: 'site-1' }));
+        if (path.endsWith('/drives?$select=id,name,webUrl')) return new Response(JSON.stringify({ value: [{ id: 'd1', name: 'Contact', webUrl: 'https://sp.example/sites/x/contact' }] }));
+        return new Response(JSON.stringify({ webUrl: 'https://sp.example/contact/licence.pdf' }), { status: 201 });
+    };
+    const big = Buffer.alloc(5 * 1024 * 1024 + 123, 7);
+    big.write('%PDF-1.7\n');
+    const ch = { graph, site: 'sp.example:/sites/x', mediaBytes: async () => big } as unknown as DemoChannels;
+    const r = await claimFolders(ch).files.put({ id: 'upload:1:0', fileName: 'driversLicence-1.pdf', mimeType: 'application/pdf', media: 'document' } as never,
+        { contactId: 'aaaa-bbbb', contactName: 'Sipho Ndlovu', claimReference: 'CLM-000900' } as never);
+    assert.equal((r as { link: string }).link, 'https://sp.example/contact/licence.pdf');
+    const sent = calls.filter((c) => c.method !== 'GET');
+    assert.equal(sent.length, 1, 'one call, no upload session');
+    assert.equal(sent[0].method, 'PUT');
+    assert.match(sent[0].path, /^\/drives\/d1\/root:\/Sipho%20Ndlovu_AAAABBBB\/Claims\/CLM-000900\/driversLicence-1\.pdf:\/content\?@microsoft\.graph\.conflictBehavior=rename$/);
+    assert.equal(sent[0].size, big.length);
+    assert.equal(sent[0].type, 'application/pdf');
 });
 
 test('a piece that fails for a passing reason is sent again; one that is refused stops the upload', async () => {

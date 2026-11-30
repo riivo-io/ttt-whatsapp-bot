@@ -187,6 +187,9 @@ textarea.inp { min-height:96px; resize:vertical; line-height:1.45; display:block
 .add-btns { display:grid; gap:10px; }
 .add-btns button { min-height:50px; border-radius:12px; font-weight:500; font-size:15px; cursor:pointer; border:1px solid var(--line-strong); background:var(--bg); color:var(--ink); }
 .add-btns button.go { border-color:var(--accent); background:var(--accent); color:#fff; }
+/* On a computer: a file can be dragged onto its row, or onto the sheet. */
+.drop-hint { margin:0; padding:14px; border:1.5px dashed var(--line-strong); border-radius:12px; text-align:center; font-size:13.5px; color:var(--muted); }
+.dragging { outline:2px dashed var(--accent); outline-offset:-2px; background:var(--accent-soft); }
 .spin { width:22px; height:22px; border-radius:50%; border:2.5px solid rgba(255,255,255,.4); border-top-color:#fff; animation:spin .7s linear infinite; }
 .spin.dark { border-color:var(--line-strong); border-top-color:var(--accent); width:14px; height:14px; border-width:2px; display:inline-block; vertical-align:-2px; margin-right:6px; }
 .foot .spin { width:15px; height:15px; border-width:2px; display:inline-block; vertical-align:-2px; margin-right:8px; }
@@ -1410,6 +1413,10 @@ const SCRIPT = String.raw`
   var uploads = [], upSeq = 0, upActive = 0, pendingKey = null, adding = null, camLost = false;
   var MAX_TRIES = 3, SMALL_ENOUGH = 3000000;
   var CAM_KEY = base + '#camera';
+  // The user (30 Nov 2026): files from a computer didn't go up. A computer has no camera to open: "Take a photo" only opened a
+  // picker that greys out every PDF, and the other button said "from your phone". On a computer the sheet offers one button that
+  // chooses photos and PDFs, and a file can be dragged onto its row or the sheet. A mouse that hovers is what makes a computer.
+  var COMPUTER = (function () { try { return window.matchMedia('(hover: hover) and (pointer: fine)').matches; } catch (x) { return false; } })();
   function isImage(f) { return /^image\//.test(f.type || '') || /\.(jpe?g|png|heic|heif|webp|gif|bmp)$/i.test(f.name || ''); }
   function readBytes(blob) {
     if (blob.arrayBuffer) return blob.arrayBuffer();
@@ -1564,29 +1571,79 @@ const SCRIPT = String.raw`
     if (!key) return { key: '', prompt: 'Anything else that may help', help: V.otherHelp, kind: 'photo' };
     return V.evidence.filter(function (e) { return e.key === key; })[0] || { key: key, prompt: 'Photos and documents', kind: 'photo' };
   }
-  function openAdd(key) { adding = key; $('addSheet').hidden = false; drawAdd(); }
+  function openAdd(key) {
+    adding = key;
+    // A notice about a file that was never sent (one dragged in that the form doesn't take) is old news once the sheet opens.
+    if (!uploads.some(function (u) { return u.state === 'fail'; })) delete errors.photos;
+    $('addSheet').hidden = false; drawAdd();
+  }
   function closeAdd() { adding = null; $('addSheet').hidden = true; render(); }
   function drawAdd() {
     var e = evidenceOf(adding), video = e.kind === 'video', mine = uploads.filter(function (u) { return u.key === adding; });
     var going = mine.filter(busyUp).length, bad = mine.filter(function (u) { return u.state === 'fail'; }).length, count = adding ? e.count : extra;
     $('addTitle').textContent = video ? 'Add a video' : e.kind === 'document' ? 'Add a document' : 'Add photos';
     var state = going ? '<p class="add-state"><span class="spin dark"></span>Uploading ' + going + (going === 1 ? ' file…' : ' files…') + '</p>'
-      : bad ? '<p class="add-state bad">A file did not upload. Tap it to try again, or tap × to take it off.</p>'
+      : errors.photos ? '<p class="add-state bad">' + esc(errors.photos) + '</p>'
+      : bad ?'<p class="add-state bad">A file did not upload. Tap it to try again, or tap × to take it off.</p>'
       : count ? '<p class="add-state">' + count + ' added. Take another, or tap Done.</p>' : '';
+    var done = mine.length || count ? '<button type="button" data-add-close>Done</button>' : '';
+    var btns = COMPUTER
+      ? '<p class="drop-hint">Drag ' + (video ? 'a video' : 'photos or PDFs') + ' here, or choose ' + (video ? 'one' : 'them') + ' from your computer.</p>'
+        + '<div class="add-btns"><button type="button" class="go" data-pick="files">' + (video ? (count ? 'Choose another video' : 'Choose a video') : count ? 'Choose another file' : 'Choose a file') + '</button>' + done + '</div>'
+      : '<div class="add-btns"><button type="button" class="go" data-pick="' + (video ? 'video' : 'camera') + '">' + (video ? (count ? 'Record another video' : 'Record a video') : count ? 'Take another photo' : 'Take a photo') + '</button>'
+        + '<button type="button" data-pick="files">Choose from your phone</button>' + done + '</div>';
     $('addBody').innerHTML = '<p class="help">' + esc(e.prompt) + '</p>' + (e.help ? '<p class="help">' + esc(e.help) + '</p>' : '')
-      + (mine.length ? '<div class="thumbs">' + mine.map(thumbHtml).join('') + '</div>' : '') + state
-      + '<div class="add-btns"><button type="button" class="go" data-pick="' + (video ? 'video' : 'camera') + '">' + (video ? (count ? 'Record another video' : 'Record a video') : count ? 'Take another photo' : 'Take a photo') + '</button>'
-      + '<button type="button" data-pick="files">Choose from your phone</button>' + (mine.length || count ? '<button type="button" data-add-close>Done</button>' : '') + '</div>';
+      + (mine.length ? '<div class="thumbs">' + mine.map(thumbHtml).join('') + '</div>' : '') + state + btns;
   }
   function camMark(on) { try { if (on) sessionStorage.setItem(CAM_KEY, String(Date.now())); else sessionStorage.removeItem(CAM_KEY); } catch (x) { /* no storage: only the notice below is lost */ } }
   function pick(kind) {
     var input = kind === 'camera' ? $('inCam') : kind === 'video' ? $('inVid') : $('inFile');
     if (kind === 'files') input.accept = evidenceOf(adding).kind === 'video' ? 'video/*' : 'image/*,application/pdf';
     pendingKey = adding;
-    // Some phones close the page to make room for the camera. The mark is how the page knows, when it opens again.
-    camMark(true);
+    // Some phones close the page to make room for the camera. The mark is how the page knows, when it opens again. A computer's
+    // picker never closes the page, and a browser that says nothing on Cancel would leave the mark to show a wrong notice.
+    if (!COMPUTER) camMark(true);
     input.click();
   }
+  /** What the form takes for this row: photos and PDFs (a video row: videos). Anything else is said, not sent. */
+  function takes(key, f) {
+    if (evidenceOf(key).kind === 'video') return /^video\//.test(f.type || '') || /\.(mp4|mov|m4v|3gp)$/i.test(f.name || '');
+    return isImage(f) || f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+  }
+  /** Files dragged from the computer: onto the open sheet, or onto a row of the photos step. */
+  function dropped(key, list) {
+    var files = [].slice.call(list || []), ok = files.filter(function (f) { return takes(key, f); });
+    if (files.length && !ok.length) {
+      errors.photos = evidenceOf(key).kind === 'video' ? 'Please add a video file here.' : 'Please add a photo or a PDF. Other files (like Word documents) can be emailed to your broker.';
+      return refresh();
+    }
+    camLost = false; drawNotice();
+    ok.forEach(function (f) { addFile(key, f); });
+  }
+  function dropTarget(e) {
+    if (adding !== null) return { key: adding, el: $('addSheet').querySelector('.panel') };
+    var row = e.target && e.target.closest ? e.target.closest('.up') : null, btn = row && row.querySelector('[data-add]');
+    return btn ? { key: btn.dataset.add, el: row } : null;
+  }
+  function hasFiles(e) { return !!e.dataTransfer && [].slice.call(e.dataTransfer.types || []).indexOf('Files') >= 0; }
+  var dragEl = null;
+  function dragMark(el) { if (dragEl && dragEl !== el) dragEl.classList.remove('dragging'); dragEl = el; if (el) el.classList.add('dragging'); }
+  // A file let go anywhere else on the page is caught too: left alone, the browser would open it in place of the form.
+  document.addEventListener('dragover', function (e) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    var t = dropTarget(e);
+    e.dataTransfer.dropEffect = t ? 'copy' : 'none';
+    dragMark(t ? t.el : null);
+  });
+  document.addEventListener('dragleave', function (e) { if (!e.relatedTarget) dragMark(null); });
+  document.addEventListener('drop', function (e) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    var t = dropTarget(e);
+    dragMark(null);
+    if (t) dropped(t.key, e.dataTransfer.files);
+  });
   function took(input) {
     var files = [].slice.call(input.files || []), key = pendingKey;
     input.value = '';
