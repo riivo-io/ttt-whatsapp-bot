@@ -75,7 +75,9 @@ const rows: Array<{ name: string; form: StoredClaimForm }> = readdirSync(DIR).fi
     expandRows(JSON.parse(readFileSync(join(DIR, f), 'utf8'))).map((r: ClaimForm) => {
         const name = `${f.replace('.json', '')}${r.claimType ? `--${r.claimType.toLowerCase().replace(/\s+/g, '-')}` : ''}`;
         return { name, form: { ...r, id: name } };
-    }));
+    }))
+    // The user (30 Nov 2026): no insurer's form serves a windscreen, so the generic list does, as a Windscreen claim.
+    .flatMap((row) => (row.name === 'generic' ? [row, { name: 'generic--windscreen', form: { ...row.form, id: 'generic--windscreen', claimType: 'Windscreen' } as StoredClaimForm }] : [row]));
 
 const claims = new Map<string, FollowOnClaim>();
 const done: string[] = [];

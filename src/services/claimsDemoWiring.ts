@@ -143,8 +143,14 @@ export const clearSharedCrmCache = () => shared.clear();
 /** One Microsoft Graph call (v1.0 path or absolute URL), authenticated by the caller. */
 export type Graph = (method: 'GET' | 'PUT' | 'POST', path: string, body?: Uint8Array, contentType?: string) => Promise<Response>;
 
-/** Microsoft Graph's simple upload (one PUT) is documented for files up to 4 MB; anything bigger goes in an upload session. */
-export const SIMPLE_UPLOAD_MAX = 3.5 * 1024 * 1024;
+/**
+ * Microsoft Graph's simple upload (one PUT) takes files up to 250 MB (driveitem-put-content). The user (30 Nov 2026): files
+ * from a computer didn't go up. A phone's photo is made small on the page, so only a computer's PDFs and photos were over the
+ * old 3.5 MB line, and so the only files that went in an upload session; tried against DEV SharePoint that day, the session
+ * was made and every piece of it refused (401), while the same 5 MB file in one PUT went in. Everything Tina takes (25 MB from
+ * the form, 100 MB from WhatsApp) now goes in one call; the session is kept for anything bigger.
+ */
+export const SIMPLE_UPLOAD_MAX = 250 * 1024 * 1024;
 /** A multiple of 320 KiB, as Graph requires, and under 4 MB so each piece is a request any proxy takes. */
 const UPLOAD_CHUNK = 10 * 320 * 1024;
 
@@ -264,7 +270,7 @@ export function claimFolders(ch: DemoChannels): { files: ClaimFileStore; forms: 
             async put(file, to) {
                 const bytes = await ch.mediaBytes(file.id);
                 const item = `/drives/${await driveId()}/root:/${folder(to)}/${encodeURIComponent(cleanName(file.fileName))}`;
-                // A video or a long PDF is over what one call takes; a photo from the claim form is sent small and goes in one.
+                // One call up to Graph's 250 MB (every file Tina takes); an upload session only past that.
                 const link = bytes.length > SIMPLE_UPLOAD_MAX
                     ? await uploadInChunks(ch.graph, item, new Uint8Array(bytes))
                     : await put(`${item}:/content?@microsoft.graph.conflictBehavior=rename`, new Uint8Array(bytes), file.mimeType);
