@@ -7,7 +7,7 @@ import { activateLeadPostLoe } from '../services/loeActivation.service';
 import { dynamicsService } from '../services/dynamics.service';
 import { supabaseService } from '../services/supabase.service';
 import { pendingIrp5Service } from '../services/pendingIrp5.service';
-import { enqueueClaimsDemoReminders } from '../services/claimsDemo.service';
+import { enqueueClaimsDemoReminders, enqueueClaimsFollowUps } from '../services/claimsDemo.service';
 import { signingFromEnv } from '../signing/env';
 import { sweepSigning } from '../signing/signing';
 console.log('[boot] cron.route: imports done');
@@ -73,6 +73,23 @@ router.get('/claims-reminders', async (req: Request, res: Response) => {
         res.json({ ok: true, queued: await enqueueClaimsDemoReminders(new Date(), phone), ...(phone ? { test: true } : {}) });
     } catch (e: any) {
         console.error('[Cron] claims-reminders failed:', e?.message || e);
+        res.status(500).json({ ok: false, error: e?.message || 'unknown' });
+    }
+});
+
+/**
+ * The user (30 Nov 2026): the follow-ups brokers asked for on the pack step, queued now. The worker polls for them every minute
+ * (claimsFollowUpPoller.ts); this is the same run by hand.
+ */
+router.get('/claims-follow-ups', async (req: Request, res: Response) => {
+    if (!isAuthorized(req)) {
+        res.status(401).json({ error: 'unauthorized' });
+        return;
+    }
+    try {
+        res.json({ ok: true, ...(await enqueueClaimsFollowUps()) });
+    } catch (e: any) {
+        console.error('[Cron] claims-follow-ups failed:', e?.message || e);
         res.status(500).json({ ok: false, error: e?.message || 'unknown' });
     }
 });
