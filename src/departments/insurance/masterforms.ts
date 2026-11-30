@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/masterforms.ts (commit dde130e + PR #463 + PR #464). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/masterforms.ts (commit 77e0dc0). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5562: the guided form's master forms. One per kind of claim, each holding every unique question of every go-live
 // insurer form of that kind, grouped into the topics a client sees one screen at a time. The client only ever sees what
@@ -172,6 +172,9 @@ const BASE_MASTER_FORMS: Record<MasterFormId, MasterForm> = {
     topics: [
       topic('what', 'What happened', 'description incidentCause burstPipe contractor'),
       topic('when', 'When and where', 'incidentAt place'),
+      // The user (30 Nov 2026): a windscreen claim also says which vehicle it is for. The motor forms' keys, so a vehicle from an
+      // earlier claim is filled in for the client to check.
+      topic('vehicle', 'The vehicle', 'vehicleMake vehicleModel vehicleRegistration'),
       // 16 Nov 2026 (TTT's feedback): a windscreen claim is asked this, and nothing else beyond what happened, when and where.
       topic('glass', 'The glass', 'chipOrCrack'),
       topic('lost', 'What was lost or damaged', 'whatDamaged'),
