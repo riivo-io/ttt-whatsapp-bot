@@ -59,7 +59,7 @@ import type { RoadsideModel } from '../departments/insurance/roadside-intent';
 import { isRoadside } from '../departments/insurance/roadside-turn';
 import type { ReplyModel, ReportedModel } from '../departments/insurance/reply';
 import { NO_RESUME_STATE, type ResumeState } from '../departments/insurance/resume';
-import { lastReminderPort, reminderSettingsFromDataverse } from '../departments/insurance/resume-dataverse';
+import { followUpPorts, lastReminderPort, reminderSettingsFromDataverse } from '../departments/insurance/resume-dataverse';
 import type { UnderstandModel } from '../departments/insurance/understand';
 import type { WalkthroughState } from '../departments/insurance/walkthrough';
 import Anthropic from '@anthropic-ai/sdk';
@@ -76,7 +76,7 @@ import type { ClaimFormDeps, ClaimFormSession } from '../routes/claimForm.route'
 import { callbackSecretFromEnv, signingFromEnv } from '../signing/env';
 import { callerCallbackKey, createSigningRequest } from '../signing/signing';
 import { emailClaimSigning, signWithFormSignature } from '../claimform/signOnForm';
-import { enqueueClaimsBatchCheck, enqueueClaimsFormDone, enqueueClaimsReminder } from '../queue/whatsappQueue';
+import { enqueueClaimsBatchCheck, enqueueClaimsFollowUp, enqueueClaimsFormDone, enqueueClaimsReminder } from '../queue/whatsappQueue';
 import { getActivePhoneNumberId } from '../utils/messageContext';
 import { metaWhatsAppService } from './meta.service';
 import { supabaseService, type ClaimConversationRow } from './supabase.service';
@@ -558,6 +558,72 @@ export async function handleClaimsDemoReminder(phone: string, o: { test?: boolea
         console.log(`[ClaimsDemo] ${phone}: ${o.test ? 'test' : 'morning'} reminder: ${said}; CRM ${stats.reads} reads, ${stats.writes} writes`);
     } catch (e) {
         console.error(`[ClaimsDemo] ${phone} morning reminder failed:`, (e as Error).message, (e as Error).stack);
+    }
+    await ch.flush();
+    await writeLog(ch, log, phone, contactId, null);
+}
+
+/**
+ * The user (30 Nov 2026): the WhatsApp number Tina follows a contact up on: a demo number's, else the latest live claim
+ * conversation's (live clients only while claims are live for them). Null: Tina has no conversation with them.
+ */
+async function claimsPhoneFor(contactId: string): Promise<string | null> {
+    const id = contactId.toLowerCase();
+    const demo = demoPhones(process.env.CLAIMS_DEMO_NUMBERS).find((p) => p.contactId.toLowerCase() === id);
+    if (demo) return demo.phone;
+    if (!claimsLiveMode()) return null;
+    const phones = await supabaseService.claimConversationPhonesFor(contactId);
+    return phones.find((p) => !claimsDemoContact(p) && claimsLiveOn(p)) ?? null;
+}
+
+/**
+ * The user (30 Nov 2026): on the pack step in My Day the broker confirmed a list of what is outstanding on a WhatsApp claim
+ * where there was nothing, and My Day stamped riivo_outstandingfollowupon. Each one found here is queued on the client's own
+ * session (handleClaimsFollowUp sends it). The email agent sends an email claim's. Polled every minute by the worker
+ * (claimsFollowUpPoller.ts); CLAIMS_REMINDERS=off: none. A claim whose client Tina has no conversation with has its stamp
+ * taken, so it isn't looked at again: the broker's steps and the morning reminder are all there is for it.
+ */
+export async function enqueueClaimsFollowUps(): Promise<{ queued: number; noConversation: number }> {
+    const out = { queued: 0, noConversation: 0 };
+    if ((process.env.CLAIMS_REMINDERS || '').trim().toLowerCase() === 'off') return out;
+    const ports = followUpPorts(dataverse(newCrmStats()));
+    for (const due of (await ports.followUpsDue()).filter((d) => d.channel === 'WhatsApp')) {
+        const phone = await claimsPhoneFor(due.contactId);
+        if (phone) {
+            await enqueueClaimsFollowUp(phone, due.claimId, due.at);
+            out.queued++;
+            continue;
+        }
+        if (await ports.takeFollowUp(due.claimId, due.at)) {
+            out.noConversation++;
+            console.warn(`[ClaimsDemo] follow-up on claim ${due.claimId}: no WhatsApp conversation with the client, nothing sent`);
+        }
+    }
+    return out;
+}
+
+/**
+ * The user (30 Nov 2026): the follow-up the broker asked for, on the client's session: Tina takes the claim's stamp (so it goes
+ * once, whichever worker got here first) and sends the list now, as the morning reminder would (ReminderSettings.followUp), then
+ * every morning as usual. Never throws.
+ */
+export async function handleClaimsFollowUp(phone: string, claimId: string, at: string): Promise<void> {
+    const who = await claimsContactFor(phone);
+    if (!who || !claimId || !at) return;
+    const { contactId, live } = who;
+    const stats = newCrmStats();
+    const log = newDemoLog();
+    const ch = channels(stats, log);
+    try {
+        if (!(await followUpPorts(ch.dv).takeFollowUp(claimId, at))) return;
+        const r = await claimsDemoReminder(deps(phone, contactId, ch, log, live), phone, contactId, new Date(), {
+            ...templateSettings(), ...(await reminderDaysFromCrm(ch.dv)), followUp: { claimId },
+        });
+        const said = r === 'walkthrough' ? 'reporting a claim, not sent (the morning reminder has it)'
+            : r.map((o) => `${o.reference} ${'sent' in o ? `sent (${o.sent})` : o.skipped}`).join(', ') || 'claim not open';
+        console.log(`[ClaimsDemo] ${phone}: follow-up the broker asked for: ${said}; CRM ${stats.reads} reads, ${stats.writes} writes`);
+    } catch (e) {
+        console.error(`[ClaimsDemo] ${phone} follow-up on claim ${claimId} failed:`, (e as Error).message, (e as Error).stack);
     }
     await ch.flush();
     await writeLog(ch, log, phone, contactId, null);
