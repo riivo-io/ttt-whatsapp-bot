@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cachedDv, clearSharedCrmCache, dataverseCall, newCrmStats } from '../../src/services/claimsDemoWiring';
+import { cachedDv, clearMissingColumns, clearSharedCrmCache, dataverseCall, newCrmStats, withoutMissing } from '../../src/services/claimsDemoWiring';
 import type { Dv } from '../../src/departments/insurance/dataverse';
 
 function fakeCrm() {
@@ -124,3 +124,80 @@ test('a read past the deadline is tried once more; a write is not', async () => 
         globalThis.fetch = real;
     }
 });
+
+// ---- The user (30 Nov 2026): a column a release reads before it is deployed costs that feature, not every claim ----------------
+
+const NOT_THERE = (column: string) => ({ error: { code: '0x80060888', message: `Could not find a property named '${column}' on type 'Microsoft.Dynamics.CRM.riivo_claim'.` } });
+
+test('a column the $select names that the environment lacks is left out, and the read goes on (PROD 30 Nov, #89)', async () => {
+    clearMissingColumns();
+    const real = globalThis.fetch;
+    const urls: string[] = [];
+    const warn = console.warn;
+    const warned: string[] = [];
+    console.warn = (m: string) => { warned.push(m); };
+    globalThis.fetch = (async (url: string) => {
+        urls.push(url.replace('https://crm.example/api/data/v9.2/', ''));
+        return /riivo_outstandingitems/.test(url.split('$expand')[0])
+            ? new Response(JSON.stringify(NOT_THERE('riivo_outstandingitems')), { status: 400 })
+            : new Response(JSON.stringify({ riivo_claimid: '1' }), { status: 200 });
+    }) as typeof fetch;
+    try {
+        const dv = dataverseCall('https://crm.example', () => 't');
+        const path = 'riivo_claims(1)?$select=riivo_claimid,riivo_outstandingitems,riivo_answers&$expand=riivo_Contact($select=fullname)';
+        assert.deepEqual(await dv('GET', path), { riivo_claimid: '1' });
+        assert.deepEqual(urls, [path, 'riivo_claims(1)?$select=riivo_claimid,riivo_answers&$expand=riivo_Contact($select=fullname)']);
+        assert.equal(warned.length, 1);
+        assert.match(warned[0], /riivo_claims\.riivo_outstandingitems is not in this environment/);
+        // The next read leaves it out at once: no failed request, and no second warning.
+        await dv('GET', 'riivo_claims?$select=riivo_claimid,riivo_outstandingitems&$filter=statecode eq 0');
+        assert.equal(urls[2], 'riivo_claims?$select=riivo_claimid&$filter=statecode eq 0');
+        assert.equal(warned.length, 1);
+    } finally {
+        globalThis.fetch = real;
+        console.warn = warn;
+        clearMissingColumns();
+    }
+});
+
+test('a missing column is looked for again after 10 minutes, so one deployed later is picked up without a restart', () => {
+    clearMissingColumns();
+    const path = 'riivo_claims(1)?$select=riivo_claimid,riivo_outstandingitems';
+    assert.equal(withoutMissing(path), path, 'nothing known missing: as it was');
+    return (async () => {
+        const real = globalThis.fetch;
+        const warn = console.warn;
+        console.warn = () => undefined;
+        let first = true;
+        globalThis.fetch = (async () => {
+            if (first) { first = false; return new Response(JSON.stringify(NOT_THERE('riivo_outstandingitems')), { status: 400 }); }
+            return new Response('{}', { status: 200 });
+        }) as typeof fetch;
+        try {
+            await dataverseCall('https://crm.example', () => 't')('GET', path);
+            const now = Date.now();
+            assert.equal(withoutMissing(path, now + 60_000), 'riivo_claims(1)?$select=riivo_claimid');
+            assert.equal(withoutMissing(path, now + 11 * 60_000), path);
+        } finally {
+            globalThis.fetch = real;
+            console.warn = warn;
+            clearMissingColumns();
+        }
+    })();
+});
+
+test('a missing column in a filter, a write, or the only column selected still fails, as before', async () => {
+    clearMissingColumns();
+    const real = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify(NOT_THERE('riivo_outstandingfollowupon')), { status: 400 })) as typeof fetch;
+    try {
+        const dv = dataverseCall('https://crm.example', () => 't');
+        await assert.rejects(() => dv('GET', 'riivo_claims?$select=riivo_claimid&$filter=riivo_outstandingfollowupon ne null'), /400 Could not find a property/);
+        await assert.rejects(() => dv('GET', 'riivo_claims(1)?$select=riivo_outstandingfollowupon'), /400/);
+        await assert.rejects(() => dv('PATCH', 'riivo_claims(1)', { riivo_outstandingfollowupon: null }), /PATCH riivo_claims\(1\) 400/);
+    } finally {
+        globalThis.fetch = real;
+        clearMissingColumns();
+    }
+});
+
