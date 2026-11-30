@@ -23,7 +23,7 @@ import { handleClientRelayResponse, RELAY_BUTTON_PAYLOAD } from '../controllers/
 import { knowledgeBaseService, KbChunkHit } from '../services/knowledgeBase.service';
 import { graphMailService } from '../services/graphMail.service';
 import { messageContextStorage } from '../utils/messageContext';
-import { CLAIMS_BATCH_CHECK, CLAIMS_FOLLOW_UP, CLAIMS_FORM_DONE, CLAIMS_REMINDER, WhatsAppJobPayload } from '../queue/whatsappQueue';
+import { CLAIMS_BATCH_CHECK, CLAIMS_FORM_DONE, CLAIMS_REMINDER, WhatsAppJobPayload } from '../queue/whatsappQueue';
 import { enqueueFeedbackPrompt } from '../queue/feedbackPromptQueue';
 import { enqueueCaseAutoClose } from '../queue/caseAutoCloseQueue';
 import { buildLoeMagicLink } from '../utils/loeMagicLink';
@@ -43,7 +43,7 @@ import {
 import { handleClientClaimMessage, handleUnknownNumberClaim } from '../services/claims.service';
 import { routeClientMessage, serviceRoutingOn } from '../services/serviceRouting.service';
 import { ROUTE_IDS } from '../domain/serviceRoute';
-import { claimsDemoContact, claimsLiveConversation, handleClaimsDemoBatchCheck, handleClaimsDemoMessage, handleClaimsFormDone, handleClaimsDemoReminder, handleClaimsFollowUp, handleClaimsLiveMessage } from '../services/claimsDemo.service';
+import { claimsDemoContact, claimsLiveConversation, handleClaimsDemoBatchCheck, handleClaimsDemoMessage, handleClaimsFormDone, handleClaimsDemoReminder, handleClaimsLiveMessage } from '../services/claimsDemo.service';
 
 const WRAP_UP_NOTIFICATION = "Glad I could help! 🙌 I've marked this as resolved. Message me any time if anything else comes up.";
 
@@ -1780,12 +1780,6 @@ export async function processInboundJob(payload: WhatsAppJobPayload): Promise<vo
     // TTTFG-5212 claims demo: the 08:00 reminder of what the client still has to send, not a client message.
     if (payload.rawMessage?.type === CLAIMS_REMINDER) {
         await messageContextStorage.run({ phoneNumberId: payload.phoneNumberId || '' }, () => handleClaimsDemoReminder(payload.phone, { test: payload.rawMessage.test === true }));
-        return;
-    }
-    // The user (30 Nov 2026): the broker confirmed an outstanding list on the pack step: Tina's first follow-up, not a client message.
-    if (payload.rawMessage?.type === CLAIMS_FOLLOW_UP) {
-        await messageContextStorage.run({ phoneNumberId: payload.phoneNumberId || '' }, () =>
-            handleClaimsFollowUp(payload.phone, String(payload.rawMessage.claimId ?? ''), String(payload.rawMessage.at ?? '')));
         return;
     }
     const incoming = extractIncoming(payload.rawMessage);

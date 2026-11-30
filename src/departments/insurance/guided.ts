@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/guided.ts (commit a9bd6c7). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/guided.ts (commit 77e0dc0). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5562: the guided claim form. Tina sends one link instead of asking the questions on WhatsApp; the client works
 // through the form's question list on their phone, one topic per screen. This file is the form's logic, without the page
@@ -25,7 +25,7 @@ import { FORM_TERMS } from './templates';
 import { masterFormFor, masterPlace, type MasterForm } from './masterforms';
 import {
   applies, chased, CLAIM_COLUMN_FACTS, computedTotals, entryWord, deferred, filesFor, formItems, holds, moreKey, phoneFromItems,
-  PHONE_OR_TABLET_KEY, SAPS_CASE_KEY, SAPS_STATION_KEY, statesTheft, theftOptions, withBrokerItems, type ClaimFacts,
+  PHONE_OR_TABLET_KEY, SAPS_CASE_KEY, SAPS_STATION_KEY, statesTheft, theftOptions, type ClaimFacts,
 } from './progress';
 
 /** The screen of what TTT already holds. Saved against this key once the client has gone past it. */
@@ -746,9 +746,7 @@ async function loaded(ports: GuidedPorts, claimId: string) {
   const claim = await ports.loadClaim(claimId);
   if (!claim.claimFormId) throw new Error(`TTTFG-5562: claim ${claimId} has no claim form yet`);
   // `stored`: the form as the reminder reads it, for what's missing (TTTFG-5879); `form`: the guided copy the page answers.
-  // The user (30 Nov 2026): with the items the broker added on the pack step, so the missing-items form shows them, saves their
-  // answers and files a file against them (progress.ts withBrokerItems).
-  const stored = withBrokerItems(await ports.claimForm(claim.claimFormId), claim.facts.outstanding);
+  const stored = await ports.claimForm(claim.claimFormId);
   const form = asGuided(stored, claim);
   return { claim, stored, form, sapsRequired: policeOpen(claim, form) };
 }

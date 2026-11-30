@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/resume-dataverse.ts (commit a9bd6c7). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/resume-dataverse.ts (commit 77e0dc0). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5184: resume.ts's ports against Dataverse. The 5168 claim ports and the 5176 follow-on ports as they are, plus
 // openClaimsForClient: the one reading of "open" (OPEN_CLAIM_STATUSES) that TTTFG-5188 reuses for email. Like the other
@@ -8,8 +8,7 @@ import type { ClaimAnswers } from './contracts';
 import { dataverseClaimPorts } from './dataverse';
 import { CLAIM_STATUSES, CLAIM_TYPE_VALUES, dataverseFollowOnPorts, type FollowOnDataverseOptions } from './followon-dataverse';
 import { remindersOff } from './optout';
-import { FOLLOW_UP_COLUMN, OUTSTANDING_COLUMN, parseOutstanding, type OutstandingList } from './outstanding';
-import { BROKER_STEPS, FORM_STAGES, SIGNED_STAGES, REMINDED_STATUSES, REMINDER_SETTING_VARIABLES, type FollowUpPorts, type ReminderPorts, type ReminderSettings } from './reminder';
+import { BROKER_STEPS, FORM_STAGES, SIGNED_STAGES, REMINDED_STATUSES, REMINDER_SETTING_VARIABLES, type ReminderPorts, type ReminderSettings } from './reminder';
 import { CANCEL_REQUEST, CANCEL_WITHDRAWN, NOT_THEIRS, OPEN_CLAIM_STATUSES, THEIRS, type OpenClaim, type OpenClaimsPort, type ResumePorts } from './resume';
 import { FORM_REMINDER_EMAIL_TEMPLATE, REMINDER_EMAIL_TEMPLATE, REMINDER_TEMPLATE } from './templates';
 
@@ -28,7 +27,6 @@ interface OpenClaimRow {
   _riivo_policy_value?: string | null;
   riivo_description?: string | null;
   riivo_answers?: string | null;
-  riivo_outstandingitems?: string | null;
 }
 
 /** riivo_answers says the client stopped the reminders (optout.ts). A column that can't be read counts as not opted out. */
@@ -39,9 +37,6 @@ function optedOut(answers: string | null | undefined): boolean {
     return false;
   }
 }
-
-/** When the broker confirmed the claim's outstanding list, only when there is one. */
-const withConfirm = (list: OutstandingList | undefined) => (list ? { outstandingOn: list.confirmedOn } : {});
 
 /** riivo_claim.riivo_channel. */
 const CLAIM_CHANNEL_EMAIL = 463630000;
@@ -54,7 +49,7 @@ export function openClaimsPort(dv: FollowOnDataverseOptions['dv']): OpenClaimsPo
     async openClaimsForClient(contactId): Promise<OpenClaim[]> {
       if (!GUID.test(contactId)) throw new Error(`Not a Dataverse id: ${contactId}`);
       const r = await dv<{ value: OpenClaimRow[] }>('GET',
-        `riivo_claims?$select=riivo_claimid,riivo_name,riivo_claimtype,riivo_claimstatus,riivo_incidentdate,createdon,riivo_lastclientmessageon,riivo_channel,_riivo_policy_value,riivo_description,riivo_answers,${OUTSTANDING_COLUMN}`
+        'riivo_claims?$select=riivo_claimid,riivo_name,riivo_claimtype,riivo_claimstatus,riivo_incidentdate,createdon,riivo_lastclientmessageon,riivo_channel,_riivo_policy_value,riivo_description,riivo_answers'
         + `&$filter=_riivo_contact_value eq ${contactId} and statecode eq 0 and ${OPEN_STATUS_FILTER}&$orderby=riivo_incidentdate asc`);
       const disputed = await disputedClaims(dv, r.value.map((c) => c.riivo_claimid));
       return r.value.map((c) => ({
@@ -70,7 +65,6 @@ export function openClaimsPort(dv: FollowOnDataverseOptions['dv']): OpenClaimsPo
         ...(c.riivo_description ? { description: c.riivo_description } : {}),
         ...(c.riivo_incidentdate ? {} : { noIncidentDate: true as const }),
         ...(optedOut(c.riivo_answers) ? { remindersOff: true as const } : {}),
-        ...withConfirm(parseOutstanding(c.riivo_outstandingitems)),
         ...(disputed.has(c.riivo_claimid) ? { disputed: true as const } : {}),
         ...(disputed.get(c.riivo_claimid) === 'cancel' ? { cancelling: true as const } : {}),
       }));
@@ -168,30 +162,6 @@ export async function emailClaimClients(dv: FollowOnDataverseOptions['dv']): Pro
   const r = await dv<{ value: { _riivo_contact_value: string | null }[] }>('GET',
     `riivo_claims?$select=_riivo_contact_value&$filter=statecode eq 0 and riivo_channel eq ${CLAIM_CHANNEL_EMAIL} and (${statuses})`);
   return [...new Set(r.value.map((c) => c._riivo_contact_value).filter((id): id is string => !!id))];
-}
-
-/**
- * The user (30 Nov 2026): the claims whose broker confirmed an outstanding list where there was nothing, so Tina (or the email
- * agent, for an email claim) follows up now (outstanding.ts FOLLOW_UP_COLUMN). Oldest first.
- */
-export function followUpPorts(dv: FollowOnDataverseOptions['dv']): FollowUpPorts {
-  return {
-    async followUpsDue() {
-      const r = await dv<{ value: { riivo_claimid: string; _riivo_contact_value: string | null; riivo_channel?: number | null; riivo_outstandingfollowupon: string | null }[] }>('GET',
-        `riivo_claims?$select=riivo_claimid,_riivo_contact_value,riivo_channel,${FOLLOW_UP_COLUMN}&$filter=statecode eq 0 and ${FOLLOW_UP_COLUMN} ne null&$orderby=${FOLLOW_UP_COLUMN} asc&$top=50`);
-      return r.value.flatMap((c) => (c._riivo_contact_value && c.riivo_outstandingfollowupon ? [{
-        claimId: c.riivo_claimid, contactId: c._riivo_contact_value, at: c.riivo_outstandingfollowupon,
-        channel: c.riivo_channel === CLAIM_CHANNEL_EMAIL ? 'Email' as const : 'WhatsApp' as const,
-      }] : []));
-    },
-    async takeFollowUp(claimId, at) {
-      if (!GUID.test(claimId)) throw new Error(`Not a Dataverse id: ${claimId}`);
-      const r = await dv<{ riivo_outstandingfollowupon: string | null }>('GET', `riivo_claims(${claimId})?$select=${FOLLOW_UP_COLUMN}`);
-      if (!r.riivo_outstandingfollowupon || Date.parse(r.riivo_outstandingfollowupon) !== Date.parse(at)) return false;
-      await dv('PATCH', `riivo_claims(${claimId})`, { [FOLLOW_UP_COLUMN]: null });
-      return true;
-    },
-  };
 }
 
 /** Everything remindTurn() needs, on Dataverse. */

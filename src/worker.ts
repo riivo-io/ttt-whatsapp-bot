@@ -7,7 +7,6 @@ import http from 'http';
 import { startWhatsAppWorkers, stopWhatsAppWorkers } from './workers/whatsappWorker';
 import { startFeedbackPromptWorker, stopFeedbackPromptWorker } from './workers/feedbackPromptWorker';
 import { startCaseAutoCloseWorker, stopCaseAutoCloseWorker } from './workers/caseAutoCloseWorker';
-import { startClaimsFollowUpPoller, stopClaimsFollowUpPoller } from './workers/claimsFollowUpPoller';
 import { closeProducerQueues } from './queue/whatsappQueue';
 import { closeFeedbackPromptQueue } from './queue/feedbackPromptQueue';
 import { closeCaseAutoCloseQueue } from './queue/caseAutoCloseQueue';
@@ -29,14 +28,12 @@ console.log('[boot] worker.ts: starting workers...');
 startWhatsAppWorkers();
 startFeedbackPromptWorker();
 startCaseAutoCloseWorker();
-startClaimsFollowUpPoller();
 const slots = Math.max(1, parseInt(process.env.MAX_CONCURRENT_SESSIONS || '8', 10));
 console.log(`TTT WhatsApp worker process running — ${slots} session slots + feedback-prompt + case-auto-close`);
 
 async function shutdown(signal: string): Promise<void> {
     console.log(`[Worker] received ${signal}, draining...`);
     try {
-        stopClaimsFollowUpPoller();
         await stopWhatsAppWorkers();
         await stopFeedbackPromptWorker();
         await stopCaseAutoCloseWorker();
