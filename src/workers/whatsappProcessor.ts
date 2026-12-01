@@ -34,6 +34,7 @@ import {
     buildReferralFallback,
     serviceLabelFromLeadType,
 } from '../utils/firstContactRouting';
+import { normaliseReferralCode, whatsappLeadSource } from '../utils/referralCode';
 import { looksLikeGreetingOnly } from '../utils/greeting';
 import {
     looksLikeAutoReply,
@@ -448,42 +449,24 @@ async function handleSignUpFlowSubmission(from: string, flow: SignUpFlowResponse
     const clientType = flow.client_type !== undefined && flow.client_type !== '' ? Number(flow.client_type) : undefined;
     const leadType = flow.service_needed !== undefined && flow.service_needed !== '' ? Number(flow.service_needed) : undefined;
 
-    let referredByContactId: string | undefined;
-    let ownerSystemUserId: string | undefined;
-    let referrerFullname: string | null = null;
-    const referralCode = (flow.referral_code || '').trim();
-    if (referralCode) {
-        try {
-            const referrer = await dynamicsService.getContactByReferralCode(referralCode);
-            if (referrer) {
-                referredByContactId = referrer.id;
-                referrerFullname = referrer.fullname || null;
-                const ownerId = await dynamicsService.getContactOwnerId(referrer.id);
-                if (ownerId) ownerSystemUserId = ownerId;
-                console.log(`[Processor] Referral code ${referralCode} matched ${referrer.fullname} (${referrer.id})`);
-            } else {
-                console.warn(`[Processor] Referral code ${referralCode} from ${from} did not match any contact`);
-            }
-        } catch (e) {
-            console.warn('[Processor] Referral code lookup failed:', (e as Error).message);
-        }
+    // The typed code goes on the lead exactly as the website writes it. The PROD flow "Assign Referrer and Reroute
+    // Owner from Referral Code" matches it, sets riivo_referrer, reroutes the owner to the referrer's consultant and
+    // (through the referrer link) thanks the referrer. Tina does no matching here. Junk like "None" stays blank.
+    const rawReferralCode = (flow.referral_code || '').trim();
+    const referralCode = normaliseReferralCode(rawReferralCode);
+    if (rawReferralCode && !referralCode) {
+        console.log(`[Processor] Sign-up from ${from} typed "${rawReferralCode}" in the code box; not a code, left blank`);
     }
 
     const baseNotes = (flow.notes || '').trim();
-    const referralNote = referrerFullname
-        ? `Referred by ${referrerFullname} (code ${referralCode}).`
-        : referralCode && !referredByContactId
-            ? `Submitted referral code ${referralCode} — no match in Dynamics.`
-            : '';
+    const referralNote = rawReferralCode ? `Referral code entered: ${rawReferralCode}.` : '';
     const combinedNotes = [baseNotes, referralNote].filter(Boolean).join(' ') || undefined;
 
-    // WhatsApp signups tag the lead with Lead Source = WhatsApp. Ownership
-    // defaults to the tax crew team (so the lead lands in their shared queue);
-    // a resolved referrer's owner takes precedence. Both team and systemuser
-    // GUIDs are prod-only, so createLead retries with the service principal
-    // systemuser as a cross-environment fallback, and finally strips ownerid
-    // entirely if Dataverse still rejects.
-    const WHATSAPP_LEAD_SOURCE = 463630005;
+    // Lead source says where the lead came from (WhatsApp), not whether it was referred; riivo_referrer says that.
+    // Blank until WHATSAPP_LEAD_SOURCE names a "WhatsApp - Tina" option. Ownership defaults to the tax crew team
+    // (the reroute flow moves referred leads on). Both team and systemuser GUIDs are prod-only, so createLead retries
+    // with the service principal systemuser as a cross-environment fallback, and finally strips ownerid entirely if
+    // Dataverse still rejects.
     const TAX_CREW_TEAM_ID = 'eb735c44-7b5a-f111-bec7-000d3ada6ac0';
     const TAX_CREW_FALLBACK_OWNER_ID = '873db3ff-d563-f011-bec3-000d3ab7e7df';
 
@@ -495,10 +478,9 @@ async function handleSignUpFlowSubmission(from: string, flow: SignUpFlowResponse
         notes: combinedNotes,
         clientType: typeof clientType === 'number' && !Number.isNaN(clientType) ? clientType : undefined,
         leadType: typeof leadType === 'number' && !Number.isNaN(leadType) ? leadType : undefined,
-        leadSource: WHATSAPP_LEAD_SOURCE,
-        referredByContactId,
-        ownerSystemUserId,
-        ownerTeamId: ownerSystemUserId ? undefined : TAX_CREW_TEAM_ID,
+        leadSource: whatsappLeadSource(),
+        referralCode,
+        ownerTeamId: TAX_CREW_TEAM_ID,
         ownerFallbackSystemUserId: TAX_CREW_FALLBACK_OWNER_ID,
     });
 
