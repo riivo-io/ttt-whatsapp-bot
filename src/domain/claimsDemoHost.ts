@@ -443,6 +443,12 @@ export async function claimsDemoTurn(deps: ClaimsDemoDeps, m: DemoMessage, now: 
         c.resume = NO_RESUME_STATE;
         c.walk = r.walkthrough;
         c.held = r.held;
+        // 2 Dec 2026: the kind of claim was said and one policy fits, so the claim is open already: its form goes out now, as
+        // on a first claim (startClaim). Without this Tina said nothing and the claim had no form.
+        if (r.opened) {
+            c.said = m.text.trim() ? [m.text.trim()] : [];
+            return openedFollowOn(ports, r.opened.claimId, r.opened.walkthrough);
+        }
         return done('new-claim');
     }
 

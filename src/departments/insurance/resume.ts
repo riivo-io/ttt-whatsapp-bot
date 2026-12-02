@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/resume.ts (commit a9bd6c7). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/resume.ts (commit 5cfeb78). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5184: stop a claim and continue later (SPEC-04 "Tina's claim walkthrough", stop and continue; spec user story 6
 // and the WhatsApp half of 8). Runs on every client message that isn't part of a 5168 walkthrough in progress, before
@@ -534,8 +534,10 @@ export type ResumeResult =
   /**
    * A yes to "Is this a new claim?": the 5168 walkthrough has started. The next messages go to claimTurn(). Once it opens
    * the claim, pass `held` as the follow-on start's `files`.
+   * `opened` (2 Dec 2026): for the guided form, the kind of claim and one policy that fits are enough, so the claim can open
+   * right here. There is no walkthrough then: start the follow-on on it now, with `held`. Nothing was said to the client yet.
    */
-  | { route: 'new-claim'; walkthrough: WalkthroughState | null; held: ResumeFile[] };
+  | { route: 'new-claim'; walkthrough: WalkthroughState | null; held: ResumeFile[]; opened?: { claimId: string; walkthrough: WalkthroughState } };
 
 /**
  * One client message, when no 5168 walkthrough is in progress. Every client message updates
@@ -604,7 +606,12 @@ export async function resumeTurn(
       // here, a yes to "Is this a new claim?" got the whole walkthrough on WhatsApp first, and the link only after it.
       const guided = !!settings.guidedForm && !!ports.guidedFormLink;
       const t = await claimTurn(ports, conv, null, { kind: 'start', facts: d.facts, ...(guided ? { guided: true } : {}) }, now);
-      return { route: 'new-claim', walkthrough: t.state, held: d.held };
+      // 2 Dec 2026 (PROD, CLM-001007): "I'd like to open a windshield claim" with a claim already open and one policy that
+      // fits: the claim was logged here and dropped, so Tina said nothing and it had no form.
+      const opened = t.claim && {
+        claimId: t.claim.id, walkthrough: { contactId: contact.id, firstName: contact.firstName, policies: [], step: 'summary' as const, facts: d.facts ?? {} },
+      };
+      return { route: 'new-claim', walkthrough: t.state, held: d.held, ...(opened ? { opened } : {}) };
     }
 
     case 'clarify': {

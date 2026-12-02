@@ -815,6 +815,42 @@ test('12 Nov 2026 (Netasha, DEV): a client with a claim open who reports a new o
     assert.equal(w.store.get(PHONE)?.resume.followOn?.phase, 'form');
 });
 
+test('2 Dec 2026 (PROD, CLM-001007): a second claim that can open at once gets its form link, not silence', async () => {
+    const w = guidedWorld();
+    let t = await openClaim(w);
+    w.since();
+    // "I'd like to open a windshield claim": the kind is said and one policy fits, so nothing is asked. The claim was logged,
+    // Tina said nothing, and the claim had no form (the morning reminder's link then failed).
+    w.replies.push({ wantsNewClaim: true, claimType: 'Windscreen', description: "I'd like to open a windshield claim" });
+    assert.equal(await say(w, "I'd like to open a windshield claim", (t = tick(t, 60))), 'opened');
+    assert.equal(w.rows.length, 2);
+    assert.equal(w.rows[1].claimType, 'Windscreen');
+    assert.equal(w.rows[1].claimFormId, 'cf-generic');
+    assert.deepEqual(w.since(), ['Fill out the form below to submit your claim.']);
+    const c = w.store.get(PHONE)!;
+    assert.equal(c.walk, null);
+    assert.equal(c.resume.followOn?.claimId, 'claim-2');
+    assert.equal(c.resume.followOn?.phase, 'form');
+    // What they said is read for the form's answers, as on a first claim.
+    assert.match(w.reportedSeen.at(-1)!, /I'd like to open a windshield claim/);
+});
+
+test('2 Dec 2026: the same after "Is this a new claim?" and yes, with the photo sent on the way filed on the new claim', async () => {
+    const w = guidedWorld();
+    let t = await openClaim(w);
+    w.since();
+    w.replies.push({ differentIncident: true, claimType: 'Windscreen', description: 'My car windscreen cracked' });
+    await say(w, 'My car windscreen cracked', (t = tick(t, 60)));
+    w.replies.push({});
+    await say(w, '', (t = tick(t, 1)), photo);
+    w.replies.push({ kind: 'value', yesNo: true, valueBool: true });
+    assert.equal(await say(w, 'yes', (t = tick(t, 1))), 'opened');
+    assert.equal(w.rows[1].claimFormId, 'cf-generic');
+    assert.deepEqual(w.filed.map((f) => [f.file.id, f.claimId]), [['media-1', 'claim-2']]);
+    assert.deepEqual(w.store.get(PHONE)?.held, []);
+    assert.match(w.since().at(-1)!, /Fill out the form below to submit your claim\.$/);
+});
+
 test('TTTFG-5562: any other message while the form is open gets a reminder of the link', async () => {
     const w = guidedWorld();
     const t = await openClaim(w);
