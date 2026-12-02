@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/guided.ts (commit a9bd6c7). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/guided.ts (commit 5cfeb78). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5562: the guided claim form. Tina sends one link instead of asking the questions on WhatsApp; the client works
 // through the form's question list on their phone, one topic per screen. This file is the form's logic, without the page
@@ -13,6 +13,7 @@
 import type { ClaimAnswers, AnswerRecord, ClaimForm, Condition, QuestionItem } from './contracts';
 import {
   accept, ADDRESS_CHECK_KEY, ADDRESS_KEY, claimMissing, formSubmitted, oneLine, type FollowOnClaim, type FollowOnPorts, type ClientFile,
+  type StoredClaimForm,
 } from './followon';
 import { emailProblem, formatProblem, phoneProblem } from './formats';
 import type { Dv } from './dataverse';
@@ -506,7 +507,7 @@ export function guidedOpen(form: ClaimForm, claim: Pick<FollowOnClaim, 'answers'
 
 // ---------------------------------------------------------------------------------------------------- saving
 
-export type GuidedPorts = Pick<FollowOnPorts, 'loadClaim' | 'claimForm' | 'saveAnswers' | 'saveSaps' | 'clearSaps' | 'setSapsRequired' | 'fileToPipeline' | 'storeVideo' | 'claimEvidence' | 'claimFlags'>
+export type GuidedPorts = Pick<FollowOnPorts, 'loadClaim' | 'claimForm' | 'activeClaimForm' | 'genericClaimForm' | 'setClaimForm' | 'saveAnswers' | 'saveSaps' | 'clearSaps' | 'setSapsRequired' | 'fileToPipeline' | 'storeVideo' | 'claimEvidence' | 'claimFlags'>
   & Partial<Pick<FollowOnPorts, 'saveFacts' | 'createAgentAction'>>;
 
 export interface GuidedSave {
@@ -744,11 +745,19 @@ export function applyGuidedSave(
 /** The claim and its form, for the page's calls. */
 async function loaded(ports: GuidedPorts, claimId: string) {
   const claim = await ports.loadClaim(claimId);
-  if (!claim.claimFormId) throw new Error(`TTTFG-5562: claim ${claimId} has no claim form yet`);
+  // 2 Dec 2026: a claim whose follow-on never started has no form on it, but the morning reminder and the broker still get a
+  // link to one. It is picked here as followOnTurn() picks it, so the link opens.
+  let on: StoredClaimForm;
+  if (claim.claimFormId) on = await ports.claimForm(claim.claimFormId);
+  else {
+    on = (await ports.activeClaimForm(claim.providerId, claim.claimType)) ?? (await ports.genericClaimForm());
+    await ports.setClaimForm(claimId, on.id);
+    claim.claimFormId = on.id;
+  }
   // `stored`: the form as the reminder reads it, for what's missing (TTTFG-5879); `form`: the guided copy the page answers.
   // The user (30 Nov 2026): with the items the broker added on the pack step, so the missing-items form shows them, saves their
   // answers and files a file against them (progress.ts withBrokerItems).
-  const stored = withBrokerItems(await ports.claimForm(claim.claimFormId), claim.facts.outstanding);
+  const stored = withBrokerItems(on, claim.facts.outstanding);
   const form = asGuided(stored, claim);
   return { claim, stored, form, sapsRequired: policeOpen(claim, form) };
 }
