@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/followon.ts (commit 77e0dc0). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/followon.ts (commit a9bd6c7). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5176: the claim conversation after the acknowledgement (SPEC-04 "Tina's claim walkthrough" steps 7 to 9).
 // claimTurn() in claim.ts ends with { state: null, claim } once the FNOL acknowledgement is sent; this file takes over
@@ -47,6 +47,7 @@
 import { clientQuestionDetail, DEPARTMENT, FNOL_TEMPLATE, OWN_PLUMBER_NOTE, ownPlumberDetail, PACK_FOLLOW_UP, toBrokerText, YES_NO, type AgentActionRow, type Choice, type Conversation, type Outbound, type Owner } from './claim';
 import type { AnswerRecord, ClaimAnswers, ClaimForm, QuestionItem, RequestClaimSignature } from './contracts';
 import type { FlagTrigger } from './flags';
+import type { OutstandingList } from './outstanding';
 import { formatProblem } from './formats';
 import { blockedBy, claimGate } from './gate';
 import {
@@ -97,8 +98,11 @@ export interface FollowOnClaim {
   providerId: string;
   insurer: string;
   claimType: ClaimType;
-  /** The walkthrough's facts on the claim row; `incidentAt` drives the deadline note. */
-  facts: Facts;
+  /**
+   * The walkthrough's facts on the claim row; `incidentAt` drives the deadline note. The user (30 Nov 2026): with the broker's
+   * confirmed list of what is outstanding (riivo_outstandingitems, outstanding.ts), so every reading of what's missing has it.
+   */
+  facts: Facts & { outstanding?: OutstandingList };
   sapsCaseNumber?: string;
   sapsStation?: string;
   /** riivo_claim.riivo_sapsrequired (TTTFG-5184): the SAPS step applies, set when the follow-on starts. */
@@ -604,6 +608,21 @@ export function forTtt(form: ClaimForm, w: Pick<Work, 'answers' | 'evidence' | '
 }
 
 /**
+ * What is still to come from the client: the required items the claim still lacks, other than those TTT gets itself (forTtt).
+ * The Still to come line on the pack (registerNotes), and the user's (30 Nov 2026) list under Accept pack and Reject pack, where
+ * the broker confirms what Tina follows up on (claimpack.ts packContext `outstanding`).
+ */
+export function fromClient(
+  form: ClaimForm, claim: { answers: ClaimAnswers; evidence: ReceivedEvidence; facts?: ClaimFacts; sapsRequired?: boolean; sapsCaseNumber?: string; sapsStation?: string },
+): QuestionItem[] {
+  // The SAPS details live on the claim's own columns: on the facts as the pack reads them, on the claim as the follow-on does.
+  const facts: ClaimFacts = { ...claim.facts, sapsCaseNumber: claim.facts?.sapsCaseNumber || claim.sapsCaseNumber || undefined, sapsStation: claim.facts?.sapsStation || claim.sapsStation || undefined };
+  const w = { answers: claim.answers, evidence: [...claim.evidence], facts };
+  const ttt = new Set(forTtt(form, w).map((i) => i.key));
+  return missingItems(form, w.answers, w.evidence, { facts: w.facts, sapsRequired: !!claim.sapsRequired }).filter((i) => !ttt.has(i.key));
+}
+
+/**
  * The user (13 Nov 2026): what the broker needs to register the claim with the insurer, on the claim pack's Review item.
  * It was the ready-to-register Follow-up, written once on Submit and again on the signature (two identical Follow-ups,
  * CLM-000485), next to the pack item made at the same moment. `blank`: required items the client still has to send (Tina
@@ -616,7 +635,7 @@ export function registerNotes(
 ): { blank: string[]; forTtt: string[]; deadline?: string } {
   const w = { answers: claim.answers, evidence: [...claim.evidence], facts: claim.facts ?? {} };
   const ttt = forTtt(form, w);
-  const blank = missingItems(form, w.answers, w.evidence, { facts: w.facts, sapsRequired: !!claim.sapsRequired }).filter((i) => !ttt.includes(i));
+  const blank = fromClient(form, claim);
   const d = w.facts.incidentAt ? notificationDeadline(w.facts.incidentAt, form.notificationPeriodDays, now, warningDays) : null;
   const names = (items: readonly QuestionItem[]) => [...new Set(items.map(itemName))];
   return {

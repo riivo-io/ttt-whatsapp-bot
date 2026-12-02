@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/progress.ts (commit 77e0dc0). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/progress.ts (commit a9bd6c7). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5176 (TTTFG-5254 steps 8 and 14): what Tina asks next on a claim, and what is still missing. Pure functions
 // over the claim form's question list, the claim's saved answers and the evidence linked to the claim.
@@ -19,6 +19,7 @@
 // entry (formItems), its answers saved as `<key>.<n>` and its "is there another?" answers as `<group>.more.<n>`.
 import type { ClaimAnswers, ClaimForm, Condition, QuestionItem } from './contracts';
 import type { ClaimType, Facts } from './walkthrough';
+import { brokerItems, onList, type OutstandingList } from './outstanding';
 
 /** The SAPS step's keys. A form that lists them gets the SAPS step; the values live on riivo_claim, not riivo_answers. */
 export const SAPS_CASE_KEY = 'sapsCaseNumber';
@@ -31,7 +32,15 @@ export const SAPS_ITEMS: readonly QuestionItem[] = [
 ];
 
 /** The claim's own columns that answer form questions: the walkthrough facts and the SAPS step. */
-export type ClaimFacts = Facts & { sapsCaseNumber?: string; sapsStation?: string };
+export type ClaimFacts = Facts & {
+  sapsCaseNumber?: string;
+  sapsStation?: string;
+  /**
+   * The user (30 Nov 2026): the broker's list of what is outstanding from the client, once confirmed in My Day (outstanding.ts).
+   * The items they added are on the form for this claim, and nothing off the list is asked, listed or chased.
+   */
+  outstanding?: OutstandingList;
+};
 
 /** riivo_clientdocument rows linked to the claim, by the question list item each one answers. */
 export type ReceivedEvidence = ReadonlyArray<{ key: string }>;
@@ -86,12 +95,25 @@ export function statesTheft(form: Pick<ClaimForm, 'questionList'>, answers: Clai
 }
 
 /**
+ * The user (30 Nov 2026): the form's question list for this claim: the insurer's list, then the items the broker added on the
+ * pack step (outstanding.ts brokerItems), unless the list has one of that key already.
+ */
+export function questionsOf(form: Pick<ClaimForm, 'questionList'>, outstanding?: OutstandingList): QuestionItem[] {
+  const added = brokerItems(outstanding).filter((b) => !form.questionList.some((q) => q.key === b.key));
+  return added.length ? [...form.questionList, ...added] : form.questionList;
+}
+
+/** The form with this claim's broker items on its list (questionsOf), for code that reads the list itself (the guided form). */
+export const withBrokerItems = <F extends Pick<ClaimForm, 'questionList'>>(form: F, outstanding?: OutstandingList): F =>
+  (brokerItems(outstanding).length ? { ...form, questionList: questionsOf(form, outstanding) } : form);
+
+/**
  * The form's list as Tina works through it, with the SAPS items first when the step applies (the form's own wording if
  * it lists them). TTTFG-4830: an item a client is unlikely to have on hand (`onHand: false`) is left out: never asked,
  * never missing, never chased.
  */
-export function itemsFor(form: ClaimForm, sapsRequired = false): QuestionItem[] {
-  const list = form.questionList.filter((q) => q.onHand !== false && !q.formOnly);
+export function itemsFor(form: ClaimForm, sapsRequired = false, outstanding?: OutstandingList): QuestionItem[] {
+  const list = questionsOf(form, outstanding).filter((q) => q.onHand !== false && !q.formOnly);
   if (!sapsRequired) return list;
   const isSaps = (q: QuestionItem) => q.key === SAPS_CASE_KEY || q.key === SAPS_STATION_KEY;
   const saps = SAPS_ITEMS.map((s) => list.find((q) => q.key === s.key) ?? s);
@@ -157,7 +179,7 @@ export const moreKey = (group: string, n: number) => `${group}.more.${n}`;
  * doesn't hold is left out whole.
  */
 export function formItems(form: ClaimForm, answers: ClaimAnswers, facts?: ClaimFacts, sapsRequired = false): QuestionItem[] {
-  const list = itemsFor(form, sapsRequired);
+  const list = itemsFor(form, sapsRequired, facts?.outstanding);
   const out: QuestionItem[] = [];
   const placed = new Set<string>();
   for (const item of list) {
@@ -265,10 +287,17 @@ function done(item: QuestionItem, answers: ClaimAnswers, evidence: ReceivedEvide
   return known(item.key, answers, facts) !== undefined;
 }
 
-/** Applicable items not yet answered or received, in the list's order. */
+/**
+ * Applicable items not yet answered or received, in the list's order. The user (30 Nov 2026): once the broker confirmed what is
+ * outstanding (ClaimFacts.outstanding), only what is on that list.
+ */
 function open(form: ClaimForm, answers: ClaimAnswers, evidence: ReceivedEvidence, o: ProgressOptions): QuestionItem[] {
-  return formItems(form, answers, o.facts, o.sapsRequired).filter((i) => applies(i, answers, o.facts) && !done(i, answers, evidence, o.facts));
+  return formItems(form, answers, o.facts, o.sapsRequired)
+    .filter((i) => applies(i, answers, o.facts) && !done(i, answers, evidence, o.facts) && listed(i, o.facts));
 }
+
+/** On the broker's confirmed list, or there is none. */
+const listed = (item: QuestionItem, facts: ClaimFacts | undefined) => onList(facts?.outstanding, item.key, itemName(item));
 
 /** TTTFG-5184: the client said "not yet" to this item in an earlier message (riivo_answers keeps it). */
 export const deferred = (key: string, answers: ClaimAnswers) => answers[key]?.status === 'not-yet';
@@ -316,7 +345,7 @@ export function nextBatch(form: ClaimForm, answers: ClaimAnswers, evidence: Rece
   if (first.kind !== 'question' || !first.section || deferred(first.key, answers)) return [first];
   const skip = new Set(o.skip ?? []);
   const list = formItems(form, answers, o.facts, o.sapsRequired);
-  const isOpen = (i: QuestionItem) => i.kind === 'question' && !skip.has(i.key) && !deferred(i.key, answers) && !done(i, answers, evidence, o.facts);
+  const isOpen = (i: QuestionItem) => i.kind === 'question' && !skip.has(i.key) && !deferred(i.key, answers) && !done(i, answers, evidence, o.facts) && listed(i, o.facts);
   // The questions waiting on a yes or a no to `parent` (and on their own yes or no), in the list's order.
   const family = (parent: QuestionItem): QuestionItem[] => {
     const keys = new Set([parent.key]);

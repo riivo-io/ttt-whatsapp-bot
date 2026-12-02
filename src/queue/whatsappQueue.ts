@@ -143,6 +143,25 @@ export async function enqueueClaimsReminder(phone: string, day: string, test = f
     await getSender().sendMessages({ body: payload, sessionId: phone, messageId: payload.metaMessageId });
 }
 
+/** The user (30 Nov 2026): the rawMessage type of a follow-up the broker asked for on the pack step (see enqueueClaimsFollowUp). */
+export const CLAIMS_FOLLOW_UP = 'claims_follow_up';
+
+/**
+ * The user (30 Nov 2026): the broker confirmed a list of what is outstanding on a claim where there was nothing, so Tina sends
+ * the list now, on the client's own session (it runs after anything the client is sending). The message id names the claim and
+ * the Confirm (`at`, the claim's riivo_outstandingfollowupon): a second poll before the job ran queues nothing more.
+ */
+export async function enqueueClaimsFollowUp(phone: string, claimId: string, at: string): Promise<void> {
+    const payload: WhatsAppJobPayload = {
+        metaMessageId: `claims-follow-up:${claimId}:${Date.parse(at)}`,
+        phone,
+        phoneNumberId: null,
+        receivedAt: Date.now(),
+        rawMessage: { type: CLAIMS_FOLLOW_UP, claimId, at },
+    };
+    await getSender().sendMessages({ body: payload, sessionId: phone, messageId: payload.metaMessageId });
+}
+
 // Pure helper lives in src/utils/jobIdRetry so smoke tests can import it
 // without pulling in @azure/service-bus transitively.
 export { parseRetryAttempt } from '../utils/jobIdRetry';

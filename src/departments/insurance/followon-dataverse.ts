@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/followon-dataverse.ts (commit 77e0dc0). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/followon-dataverse.ts (commit a9bd6c7). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5176: the follow-on's ports (followon.ts FollowOnPorts) against Dataverse, in the style of TTTFG-5168's
 // dataverse.ts: the host passes its Dataverse call (`Dv`), its WhatsApp send and where files go, so this file runs
@@ -23,6 +23,7 @@ import { dataverseClaimPorts, type Dv } from './dataverse';
 import { raiseClaimFlags } from './flags';
 import { dataverseFlagPorts } from './flags-dataverse';
 import { FOR_TTT_TO_GET, READY_TO_REGISTER, type ClaimStatus, type ClientFile, type FollowOnClaim, type FollowOnPorts, type SignatureStatus, type StoredClaimForm } from './followon';
+import { OUTSTANDING_COLUMN, parseOutstanding, type OutstandingList } from './outstanding';
 import { requestClaimSignature as signatureStub } from './signature';
 import { DISCLOSURE_TEMPLATE } from './templates';
 import { CLAIM_TYPES, type ClaimType } from './walkthrough';
@@ -78,6 +79,8 @@ interface ClaimRow {
   riivo_claimstatus: number | null;
   riivo_signaturestatus: number | null;
   riivo_evidencecomplete?: boolean | null;
+  /** The broker's confirmed list of what is outstanding (outstanding.ts), JSON. */
+  riivo_outstandingitems?: string | null;
   riivo_incidentdate: string | null;
   riivo_incidentplace: string | null;
   riivo_description: string | null;
@@ -116,7 +119,10 @@ const CLAIM_SELECT = [
   'riivo_name', 'riivo_claimtype', 'riivo_claimstatus', 'riivo_signaturestatus', 'riivo_evidencecomplete', 'riivo_incidentdate', 'riivo_incidentplace',
   'riivo_description', 'riivo_thirdpartiesinvolved', 'riivo_thirdpartydetails', 'riivo_sapsinvolved', 'riivo_sapscasenumber',
   'riivo_sapsstation', 'riivo_sapsrequired', 'riivo_injuries', 'riivo_injurydetails', 'riivo_answers', '_riivo_claimform_value', '_riivo_contact_value',
+  OUTSTANDING_COLUMN,
 ].join(',');
+/** The list on the claim's facts, only when there is one (a claim with none keeps its facts as they were). */
+const withList = (list: OutstandingList | undefined) => (list ? { outstanding: list } : {});
 const FORM_SELECT = 'riivo_claimformid,riivo_name,riivo_evidencechecklist,riivo_claimtype,riivo_formurl,riivo_notificationperioddays,riivo_sapscaserequired,riivo_questionlist,riivo_fieldmap,statecode';
 
 /** What the client reads as the owner: the user's first name, or "the Insurance and Advice team" (as TTTFG-5168). */
@@ -213,6 +219,8 @@ export function dataverseFollowOnPorts(o: FollowOnDataverseOptions): FollowOnPor
           description: r.riivo_description ?? undefined, place: r.riivo_incidentplace ?? undefined,
           thirdParties: r.riivo_thirdpartiesinvolved ?? undefined, thirdPartyDetails: r.riivo_thirdpartydetails ?? undefined,
           saps: r.riivo_sapsinvolved ?? undefined, injuries: r.riivo_injuries ?? undefined, injuryDetails: r.riivo_injurydetails ?? undefined,
+          // The user (30 Nov 2026): the broker's list from the pack step, once confirmed: Tina follows up on that and nothing else.
+          ...withList(parseOutstanding(r.riivo_outstandingitems)),
         },
         sapsCaseNumber: r.riivo_sapscasenumber ?? undefined,
         sapsStation: r.riivo_sapsstation ?? undefined,

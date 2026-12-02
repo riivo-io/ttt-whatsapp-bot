@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/claimpack.ts (commit 77e0dc0). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/claimpack.ts (commit a9bd6c7). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5200: the claim pack. Once the client has signed (13 Nov 2026: whatever is still missing), the agent puts the claim
 // together for the broker: the signed form, a one-page summary and the evidence, with a completeness score.
@@ -33,7 +33,8 @@ import { DEPARTMENT, PACK_FOLLOW_UP, type AgentActionRow, type Owner } from './c
 import type { ClaimAnswers, ClaimForm, QuestionItem } from './contracts';
 import { formatText, formPicturesOf, type CrmValues } from './fill';
 import { CLAIM_TO_INSURER_TEMPLATE } from './templates';
-import { registerNotes, type ClaimStatus, type SignatureStatus } from './followon';
+import { fromClient, lineName, registerNotes, type ClaimStatus, type SignatureStatus } from './followon';
+import type { OutstandingEntry } from './outstanding';
 import { applies, entryWord, evidenceIn, formItems, itemName, type ClaimFacts, type ReceivedEvidence } from './progress';
 import { sha256 } from './signing';
 import { drawBlocks, fitSize, paragraph, sectionedRows, summaryRows, type SummaryRow } from './summarysheet';
@@ -153,6 +154,12 @@ export interface PackContext {
   register?: { insurer: string; blank: string[]; forTtt: string[]; deadline?: string };
   /** The same in one paragraph, for a pane that shows text. */
   text: string;
+  /**
+   * The user (30 Nov 2026): what is still to come from the client when the pack was made (followon.ts fromClient), each with its
+   * form key: the list My Day shows under Accept pack and Reject pack for the broker to confirm (outstanding.ts). My Day drops
+   * what came in since. Absent on items made before.
+   */
+  outstanding?: OutstandingEntry[];
   /** TTTFG-5204 AC 8: for an insurer that takes claims by email. The signed form, the summary and the evidence are its attachments. */
   insurerEmail?: InsurerEmail;
   /**
@@ -297,6 +304,7 @@ export async function updateClaimPack(ports: ClaimPackPorts, claimId: string, at
     const context = packContext(claim, c, flags, pack, { insurer: claim.insurer, ...notes });
     const email = insurerEmailFor(claim);
     if (email) context.insurerEmail = email;
+    context.outstanding = outstandingOf(claim.form, { ...claim, facts: claim.facts ?? base.facts });
     // AC 9: the earlier item first, so a failure in between never leaves two live pack items. Without a pack complete
     // time the earlier item is this signature's own, from a run that didn't finish: it was made again, not re-signed.
     stage = 'item';
@@ -392,6 +400,7 @@ async function addLateDocuments(ports: ClaimPackPorts, base: ScoreClaim, c: Comp
   const context: PackContext = {
     ...packContext(claim, c, flags, pack, { insurer: claim.insurer, ...notes }),
     ...(live.context.insurerEmail ? { insurerEmail: live.context.insurerEmail } : {}),
+    outstanding: outstandingOf(claim.form, { ...claim, facts: claim.facts ?? base.facts }),
   };
   // An item from before 9 Nov 2026 has its form inside the pack PDF, and no signed form of its own.
   if (!live.context.signedForm) delete context.signedForm;
@@ -404,6 +413,10 @@ async function addLateDocuments(ports: ClaimPackPorts, base: ScoreClaim, c: Comp
   });
   return { added: names, itemId: live.id };
 }
+
+/** The pack's `outstanding`: what is still to come from the client, each item by its key and as a line of a list. */
+const outstandingOf = (form: ClaimForm, claim: Parameters<typeof fromClient>[1]): OutstandingEntry[] =>
+  fromClient(form, claim).map((i) => ({ key: i.key, name: lineName(i), kind: i.kind }));
 
 /** AC 6, 7: what the broker reads beside the pack. The flags are here, and only here: never in the pack. */
 /**

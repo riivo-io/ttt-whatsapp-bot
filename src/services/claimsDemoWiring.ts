@@ -49,6 +49,40 @@ export const newCrmStats = (): CrmStats => ({ reads: 0, cached: 0, writes: 0, th
 const MAX_THROTTLE_RETRIES = 3;
 
 /**
+ * The user (30 Nov 2026): Tina must not break when a release reaches an environment before its columns. #89 read two riivo_claim
+ * columns that only DEV had, and every claim read in PROD failed (the form wouldn't open, Tina went quiet). A column a read
+ * names in its $select that Dataverse says isn't there is now left out, with one warning, and the read goes on without it: the
+ * feature that wanted it is off, not every claim. It is tried again after MISSING_RECHECK_MS, so a column deployed later is
+ * picked up without a restart. A missing column in a filter or an order still fails the read.
+ */
+const missingColumns = new Map<string, number>(); // "<table>.<column>" -> when it was found missing
+const MISSING_RECHECK_MS = 10 * 60_000;
+export const clearMissingColumns = () => missingColumns.clear();
+const TOP_SELECT = /(^|[?&])\$select=([^&]*)/;
+const NO_PROPERTY = /Could not find a property named '([A-Za-z0-9_]+)' on type 'Microsoft\.Dynamics\.CRM\.[A-Za-z0-9_]+'/;
+
+/** `path` with its top-level $select cut to the columns this environment has (as far as Tina knows). Never empties it. */
+export function withoutMissing(path: string, now: number = Date.now()): string {
+    const m = TOP_SELECT.exec(path);
+    if (!m) return path;
+    const table = tableOf(path);
+    const cols = m[2].split(',');
+    const kept = cols.filter((c) => {
+        const at = missingColumns.get(`${table}.${c}`);
+        return at === undefined || now - at >= MISSING_RECHECK_MS;
+    });
+    if (!kept.length || kept.length === cols.length) return path;
+    return path.replace(TOP_SELECT, `$1$select=${kept.join(',')}`);
+}
+
+/** A GET refused for a column of its own $select that isn't there: that column, else null. */
+function missingSelected(path: string, error: string): string | null {
+    const column = NO_PROPERTY.exec(error)?.[1];
+    const cols = TOP_SELECT.exec(path)?.[2].split(',') ?? [];
+    return column && cols.includes(column) && cols.length > 1 ? column : null;
+}
+
+/**
  * One Dataverse Web API call, with a deadline, and a "too many requests" (HTTP 429, Dataverse's service protection
  * limits) waited out as the CRM asks (Retry-After, at most 30s, up to 3 times) rather than failing the message. A
  * refused request was never carried out, so retrying a write is safe. A read past the deadline is tried once more.
@@ -60,6 +94,7 @@ export function dataverseCall(
     return (async <T,>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown, opts: { formatted?: boolean; returnRow?: boolean } = {}) => {
         const prefer = [opts.formatted ? 'odata.include-annotations="OData.Community.Display.V1.FormattedValue"' : '', opts.returnRow ? 'return=representation' : ''].filter(Boolean).join(', ');
         let timedOut = false;
+        if (method === 'GET') path = withoutMissing(path);
         for (let attempt = 0; ; attempt++) {
             let res: Response;
             try {
@@ -86,6 +121,14 @@ export function dataverseCall(
             }
             if (!res.ok) {
                 const err = ((await res.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? '';
+                const column = method === 'GET' && res.status === 400 ? missingSelected(path, err) : null;
+                if (column) {
+                    const table = tableOf(path);
+                    if (!missingColumns.has(`${table}.${column}`)) console.warn(`[Dataverse] ${table}.${column} is not in this environment: reads go on without it until it is deployed`);
+                    missingColumns.set(`${table}.${column}`, Date.now());
+                    path = withoutMissing(path);
+                    continue;
+                }
                 throw new Error(`Dataverse ${method} ${path.split('?')[0]} ${res.status} ${err.slice(0, 300)}`);
             }
             return (res.status === 204 ? undefined : await res.json()) as T;
