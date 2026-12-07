@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "kind": "code",
+  "key": "TTTFG-5935",
+  "tracker": "jira",
+  "title": "Claim through a shareable link: ID number, a one-time code, then the usual form",
+  "base": "main",
+  "kb": "riivo-io/client-ttt",
+  "developer": "ad.hiemstra@gmail.com",
+  "started_at": "2026-12-07T10:41:38Z",
+  "status": "in-progress"
+}
