@@ -58,8 +58,9 @@
       "task": "Build the ID-and-code service: SA ID check (13 digits + Luhn), contact lookup by ttt_idnumber on the claims CRM (exactly one contact, else no match), last-3-digit mask, 6-digit single-use code hashed with CLAIM_LINK_SECRET, 10-minute expiry, 3 wrong or expired ends the session, the AC 4 limits (3 codes per ID per hour, 60 s between codes, 10 ID numbers per IP per hour) and an event row for every step",
       "owner": "agent",
       "reason": "code in this repo",
-      "done": false,
-      "area": "build"
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
     },
     {
       "task": "Send the code by SMS through BulkSMS's API (BULKSMS_USERNAME / BULKSMS_PASSWORD), plain text with only the code, the 10-minute expiry and that TTT will never ask for it, no link; a failed send is logged and the page says the same",
