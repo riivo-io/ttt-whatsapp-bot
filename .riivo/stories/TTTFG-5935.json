@@ -103,8 +103,9 @@
       "task": "Re-sync the insurance package once the agent repo exports the claim-link opener, create the claim through it (channel Claim link, the WhatsApp owner rule), mint the guided-form link and send the client to /claim-form/<token>; let the form's Submit carry on to the claim pack and My Day for a claim with no WhatsApp conversation",
       "owner": "agent",
       "reason": "code in this repo; the opener itself is the agent repo's share",
-      "done": false,
-      "area": "build"
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
     },
     {
       "task": "Add an end-to-end test of the link on a listen(0) app with a fake CRM and in-memory stores, covering ACs 1 to 8, 10 and 11, and write docs/claim-link-otp.md (what the client sees, the switches and settings, the after-merge steps)",

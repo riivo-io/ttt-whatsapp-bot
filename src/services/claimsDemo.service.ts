@@ -82,6 +82,12 @@ import { metaWhatsAppService } from './meta.service';
 import { supabaseService, type ClaimConversationRow } from './supabase.service';
 import { transcribeVoiceNote } from './transcribe.service';
 import { claimsCrmUrl, claimsLiveMode, claimsLiveOn, claimsSite } from '../utils/claimsLiveSwitch';
+import { claimOwner, openLinkClaim } from '../departments/insurance/claim';
+import { followOnTurn } from '../departments/insurance/followon';
+import type { ClaimType, Policy } from '../departments/insurance/walkthrough';
+import { claimsConversation } from '../domain/claimsHost';
+import { normaliseMobile } from '../shareclaim/otp';
+import { claimLinkMode } from '../shareclaim/switch';
 
 const INTENT_MODEL = process.env.CLAIMS_INTENT_MODEL || 'claude-haiku-4-5-20251001';
 const UNDERSTAND_MODEL = process.env.CLAIMS_UNDERSTAND_MODEL || 'claude-sonnet-4-6';
@@ -405,7 +411,7 @@ function deps(phone: string, contactId: string, ch: DemoChannels, log: DemoLog, 
  * and the client's next message carries on from them.
  */
 export async function handleClaimsFormDone(phone: string, claimId: string): Promise<void> {
-    const who = await claimsContactFor(phone);
+    const who = (await claimsContactFor(phone)) ?? (await claimLinkContact(phone, claimId));
     if (!who || !claimId) return;
     const { contactId, live } = who;
     const stats = newCrmStats();
@@ -490,7 +496,7 @@ export interface DemoInbound {
  * Never throws: a check that fails leaves Tina waiting, and the client's next message carries on as usual.
  */
 export async function handleClaimsDemoBatchCheck(phone: string, token: string): Promise<void> {
-    const who = await claimsContactFor(phone);
+    const who = (await claimsContactFor(phone)) ?? (await claimLinkContact(phone));
     if (!who || !token) return;
     const { contactId, live } = who;
     const stats = newCrmStats();
@@ -676,4 +682,97 @@ async function claimsMessage(m: DemoInbound, contactId: string, o: { live: boole
     // Let go: Tina's normal path logs the message itself.
     if (outcome !== 'not-claims') await writeLog(ch, log, m.from, contactId, before);
     return outcome;
+}
+
+// --- TTTFG-5935: the shareable claim link (src/routes/shareClaim.route.ts) -------------------------------------------
+
+/**
+ * The claim link's CRM side, on the claims CRM (claimsCrmUrl). The client is found by ID number only to send a code to
+ * the number already on their contact; nothing here is reached before that code is checked, apart from findClient and
+ * the broker's address for a name-and-number request.
+ */
+export function claimLinkCrm() {
+    const dv = () => dataverse(newCrmStats());
+    const ports = (phone: string, contactId: string) => demoPorts(channels(newCrmStats(), newDemoLog()), phone, contactId, () => {});
+    return {
+        /** AC 2, AC 3: the one active contact with this ID number (13 digits, checked), and their mobile if it can take an SMS. */
+        async findClient(idNumber: string): Promise<{ contactId: string; mobile: string | null } | null> {
+            if (!/^\d{13}$/.test(idNumber)) return null;
+            const r = await dv()<{ value: { contactid: string; mobilephone?: string | null }[] }>('GET',
+                `contacts?$select=contactid,mobilephone&$top=2&$filter=statecode eq 0 and ttt_idnumber eq '${idNumber}'`);
+            // Two contacts with one ID number can't be told apart: neither gets a code.
+            if (r.value.length !== 1) return null;
+            return { contactId: r.value[0].contactid, mobile: normaliseMobile(r.value[0].mobilephone) };
+        },
+        policies: (contactId: string) => ports('', contactId).activePolicies(contactId),
+        async openClaims(contactId: string) {
+            return (await ports('', contactId).openClaimsForClient(contactId)).map((c) => ({ id: c.id, reference: c.reference, policyId: c.policyId }));
+        },
+        /**
+         * AC 6: who a name-and-number request goes to. The broker who owns the client's most recent active policy (the
+         * WhatsApp claim's owner rule: an enabled user), else null: the Insurance and Advice team's mailbox.
+         */
+        async brokerFor(contactId: string): Promise<{ email: string; firstName?: string } | null> {
+            const p = ports('', contactId);
+            const policies = await p.activePolicies(contactId);
+            const latest = policies[policies.length - 1];
+            if (!latest) return null;
+            const owner = claimOwner(await p.policyOwner(latest.id), await p.insuranceTeam());
+            if (owner.kind !== 'user') return null;
+            const u = await dv()<{ internalemailaddress?: string | null }>('GET', `systemusers(${owner.id})?$select=internalemailaddress`);
+            const email = u.internalemailaddress?.trim();
+            return email ? { email, firstName: owner.name } : null;
+        },
+        contactUrl: (contactId: string) => `${claimsCrmUrl()}/main.aspx?pagetype=entityrecord&etn=contact&id=${contactId}`,
+        /** AC 8: a fresh guided-form link for the client's open claim. */
+        async continueClaim(input: { claimId: string; contactId: string; phone: string }): Promise<{ url: string }> {
+            const found = guidedLinksFromEnv();
+            if (!found) throw new Error('the guided form is not set up');
+            return createGuidedLink(withBrokerLink(found), { claimId: input.claimId, phone: input.phone, contactId: input.contactId, phoneNumberId: null });
+        },
+        openClaim: openClaimFromLink,
+    };
+}
+
+/**
+ * AC 9, AC 10: opens the claim (the claims package's openLinkClaim: FNOL logged, channel Claim link, the WhatsApp owner
+ * rule) and starts its follow-on with the guided form, as a WhatsApp claim's does, so the form's Submit carries on to the
+ * signature, the claim pack and My Day the same way. Nothing goes to the client on WhatsApp here: they are on the page,
+ * and it takes them to the form. The conversation is kept on their mobile number unless one is in progress there.
+ */
+async function openClaimFromLink(input: { contactId: string; phone: string; policy: Policy; claimType: ClaimType }): Promise<{ claimId: string; reference: string; url: string }> {
+    const base = channels(newCrmStats(), newDemoLog());
+    if (!base.guidedLink) throw new Error('the guided form is not set up');
+    let url: string | undefined;
+    const quiet = async () => {};
+    const ch: DemoChannels = {
+        ...base, sendText: quiet, sendDocument: quiet, ...(base.sendTemplate ? { sendTemplate: quiet } : {}),
+        guidedLink: async (i) => { const r = await base.guidedLink!(i); url = r.url; return r; },
+    };
+    const now = new Date();
+    const { contactId, phone, policy, claimType } = input;
+    const requestId = (await openDemoRequest(ch.dv, contactId, phone, `Claim opened on the claim link (${claimType}).`)) ?? '';
+    const ports = demoPorts(ch, phone, contactId, () => {});
+    const made = await openLinkClaim(ports, { contactId, policy, claimType, at: now.toISOString() });
+    const conversation = claimsConversation(phone, requestId, SIGN_UP_LINK, claimsContactNumber(process.env.CLAIMS_CONTACT_NUMBER));
+    const fo = await followOnTurn(ports, conversation, null, { kind: 'start', claimId: made.id, describedAsTheft: claimType === 'Motor theft' }, now, { guidedForm: true });
+    if (!url) url = (await ch.guidedLink!({ claimId: made.id, phone, contactId })).url;
+    const existing = await supabaseService.getClaimConversation(phone).catch(() => null);
+    const resume = existing?.resume as ResumeState | null | undefined;
+    const busy = !!existing && now.getTime() - Date.parse(existing.updated_at) <= LIVE_IN_PROGRESS_MS && !!(existing.walkthrough || resume?.followOn || resume?.pending);
+    if (busy) console.warn(`[ClaimLink] ${phone} has a claim conversation in progress; claim ${made.reference}'s Submit will reach its broker as a Follow-up`);
+    else await supabaseService.saveClaimConversation({ phone_number: phone, contact_id: contactId, request_id: requestId, walkthrough: null, resume: { followOn: fo.state, pending: null }, held: [], last_sent: null });
+    return { claimId: made.id, reference: made.reference, url };
+}
+
+/**
+ * The claim link's claims (TTTFG-5935) have no WhatsApp conversation of their own, so a queued job for one (the form's
+ * Submit, the check after it) finds its contact on the conversation the link saved, when the claim link is switched on.
+ */
+async function claimLinkContact(phone: string, claimId?: string): Promise<{ contactId: string; live: boolean } | null> {
+    if (!claimLinkMode()) return null;
+    const row = await supabaseService.getClaimConversation(phone).catch(() => null);
+    const followOn = (row?.resume as ResumeState | null | undefined)?.followOn;
+    if (!row?.contact_id || !followOn || (claimId && followOn.claimId !== claimId)) return null;
+    return { contactId: row.contact_id, live: claimsLiveMode() };
 }

@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/dataverse.ts (commit 5cfeb78). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/dataverse.ts (commit 409c99f). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5168: ClaimPorts against Dataverse (the riivo_claim table from TTTFG-4885). The host passes in its own
 // Dataverse call (`Dv`, the same signature as the email agent's adapters/dataverse.ts `dv`) and its WhatsApp send, so
@@ -23,7 +23,8 @@ const CLAIM_TYPE: Record<ClaimType, number> = {
   'Windscreen': 463630003, 'Portable possessions': 463630004, 'Other': 463630005,
 };
 const CLAIM_STATUS_FNOL_LOGGED = 463630000;
-const CLAIM_CHANNEL = { Email: 463630000, WhatsApp: 463630001 } as const;
+// TTTFG-5935: 'Claim link' is the option added for the shareable claim link (riivo_claim.riivo_channel, value 463630002).
+const CLAIM_CHANNEL = { Email: 463630000, WhatsApp: 463630001, 'Claim link': 463630002 } as const;
 const POLICY_ACTIVE = 463630000;
 
 const KIND = { 'Follow-up': 463630006, 'Created': 463630007 } as const;

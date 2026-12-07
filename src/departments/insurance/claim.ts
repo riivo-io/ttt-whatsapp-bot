@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/claim.ts (commit 5cfeb78). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/claim.ts (commit 409c99f). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5168: one claim turn on WhatsApp. Runs the walkthrough (walkthrough.ts), then carries out what it asks:
 // reads the client and their policies, opens the riivo_claim, sets its owner, sends the acknowledgement template and
@@ -54,7 +54,8 @@ export interface ClaimRow {
   saps?: boolean;
   injuries?: boolean;
   injuryDetails?: string;
-  channel: 'WhatsApp' | 'Email';
+  /** TTTFG-5935: 'Claim link', a claim the client opened on TTT's shareable claim link (no WhatsApp conversation). */
+  channel: 'WhatsApp' | 'Email' | 'Claim link';
   status: 'FNOL logged';
   lastClientMessageOn: string;
   owner: Owner;
@@ -795,6 +796,28 @@ export async function claimTurn(
 export async function ownerFor(ports: ClaimPorts, policyId: string | undefined): Promise<Owner> {
   const team = await ports.insuranceTeam();
   return claimOwner(policyId ? await ports.policyOwner(policyId) : null, team);
+}
+
+/**
+ * TTTFG-5935 AC 9: the client opened a claim on TTT's shareable claim link (ID number, a one-time code, then the claim type
+ * and the policy on the page). The claim is created as a WhatsApp claim's is (FNOL logged, the policy's broker else the
+ * Insurance and Advice team), with channel Claim link. The guided form asks everything else, so no facts are set here,
+ * and nothing goes to the client: the page takes them straight to the form.
+ */
+export async function openLinkClaim(
+  ports: Pick<ClaimPorts, 'policyOwner' | 'insuranceTeam' | 'createClaim' | 'createAgentAction'>,
+  input: { contactId: string; policy: Pick<Policy, 'id' | 'providerId'>; claimType: ClaimType; at: string },
+): Promise<{ id: string; reference: string; owner: Owner }> {
+  const owner = claimOwner(await ports.policyOwner(input.policy.id), await ports.insuranceTeam());
+  const { id, reference } = await ports.createClaim({
+    contactId: input.contactId, policyId: input.policy.id, providerId: input.policy.providerId, claimType: input.claimType,
+    reportedOn: input.at, channel: 'Claim link', status: 'FNOL logged', lastClientMessageOn: input.at, owner,
+  });
+  await ports.createAgentAction({
+    kind: 'Created', department: DEPARTMENT, owner, regarding: { table: 'riivo_claim', id }, contactId: input.contactId, at: input.at,
+    channel: null, detail: `Claim ${reference} opened on the claim link (FNOL logged).`,
+  });
+  return { id, reference, owner };
 }
 
 function render(say: Say, state: WalkthroughState | null, conv: Conversation, passedOn?: { owner: Owner; dueOn?: string }): string {
