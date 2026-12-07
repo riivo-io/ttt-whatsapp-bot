@@ -503,9 +503,14 @@
         "target": "src/routes/shareClaim.route.ts, src/shareclaim/otp.ts",
         "fingerprint": "approach:src/routes/shareclaim.route.ts, src/shareclaim/otp.ts",
         "detail": "A limit no criterion asks for: an ID number allows 6 wrong codes per hour across all sessions, after which every session for it ends.",
-        "at": "2026-12-07T12:12:37Z"
+        "at": "2026-12-07T12:12:37Z",
+        "dismissed": {
+          "reason": "Keep it: stops someone guessing codes across several sessions.",
+          "by": "ad.hiemstra@gmail.com",
+          "at": "2026-12-07T14:02:58Z"
+        }
       }
     ],
-    "updated_at": "2026-12-07T13:51:04Z"
+    "updated_at": "2026-12-07T14:02:58Z"
   }
 }
