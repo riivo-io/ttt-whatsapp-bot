@@ -224,6 +224,33 @@
       "area": "build",
       "fix": true,
       "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Developer test: the claim type and policy choices stack the radio above the text and put a focus ring round it after a tap; put the selector beside the text, drop the ring, and give the cards a premium selected state",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Developer test: on a laptop the claim link pages are small and stretched to the full window height; centre the card on the screen and make the text larger and easier to read",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Developer test: after the code is verified, show the policy number in full on the policy and confirm pages (e.g. Discovery Insure · Motor · DI-LINK-0195), not ••••0195",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
     }
   ],
   "approval": {

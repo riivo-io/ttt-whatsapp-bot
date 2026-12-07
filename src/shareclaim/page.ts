@@ -16,26 +16,70 @@ export const CLAIM_LINK_CSP = [
     "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'",
 ].join('; ');
 
+/*
+ * The user (7 Dec 2026, testing on a laptop): the choices stacked the radio above the text with a ring round it after a tap,
+ * and the page was small and stretched to the full window. So: on a phone the page fills the screen as before; from 720px
+ * it is a card in the middle of the screen with larger type. A choice is a whole card with its marker beside the text (never
+ * above it), and the picked card shows by its border, fill and a tick (CSS :has, no script); a ring shows only for the keyboard.
+ */
 const STYLE = `<style>
-.body { padding:20px 18px 28px; overflow:auto; flex:1; display:grid; gap:16px; align-content:start; }
-.body h1 { margin:0; font-size:21px; color:var(--ink); font-weight:600; letter-spacing:-.01em; }
-.body p { margin:0; color:var(--text); font-size:15px; line-height:1.5; }
-.body form { display:grid; gap:12px; margin:0; }
-.body label { display:grid; gap:6px; font-size:14px; color:var(--ink); font-weight:500; }
-.body input[type=text], .body input[type=tel] { font:inherit; font-size:17px; padding:12px 14px; border:1px solid var(--line-strong); border-radius:12px; background:#fff; color:var(--ink); }
-.body input:focus { outline:2px solid var(--accent); outline-offset:1px; }
-.btn { display:block; width:100%; min-height:48px; border-radius:12px; border:1px solid var(--accent); background:var(--accent); color:#fff; font:inherit; font-weight:500; font-size:15px; cursor:pointer; text-align:center; text-decoration:none; line-height:46px; padding:0 14px; box-sizing:border-box; }
-.btn.plain { background:#fff; color:var(--accent); }
-.note { padding:12px 14px; border-radius:12px; background:var(--accent-soft); color:var(--ink); font-size:14.5px; line-height:1.45; }
-.warn { padding:12px 14px; border-radius:12px; background:var(--warn-soft); color:var(--warn); font-size:14.5px; line-height:1.45; }
-.choice { display:flex; gap:12px; align-items:flex-start; padding:12px 14px; border:1px solid var(--line-strong); border-radius:12px; font-weight:400 !important; }
-.choice input { margin-top:3px; }
-.choice small { display:block; color:var(--muted); font-size:13px; margin-top:2px; }
-.code { letter-spacing:.3em; text-align:center; font-family:var(--mono); }
+body.cl { height:auto; min-height:100%; }
+.cl .app { height:auto; min-height:100vh; min-height:100dvh; }
+.cl .body { padding:24px 20px 32px; overflow:visible; flex:1; display:grid; gap:18px; align-content:start; }
+.cl .body h1 { margin:0; font-size:23px; line-height:1.25; color:var(--ink); font-weight:600; letter-spacing:-.02em; }
+.cl .body p { margin:0; color:var(--text); font-size:16px; line-height:1.55; }
+.cl .eyebrow { font:500 12px/1 var(--mono); letter-spacing:.08em; text-transform:uppercase; color:var(--accent-deep); margin-bottom:-8px; }
+.cl .body form { display:grid; gap:12px; margin:0; }
+.cl .body label { display:grid; gap:8px; font-size:14.5px; color:var(--ink); font-weight:500; }
+.cl .body input[type=text], .cl .body input[type=tel] { font:inherit; font-size:18px; padding:13px 15px; border:1px solid var(--line-strong); border-radius:12px; background:#fff; color:var(--ink); transition:border-color .15s,box-shadow .15s; }
+.cl .body input[type=text]:focus, .cl .body input[type=tel]:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px rgba(1,104,164,.18); }
+.btn { display:block; width:100%; min-height:52px; border-radius:12px; border:1px solid var(--accent); background:var(--accent); color:#fff; font:inherit; font-weight:500; font-size:16px; cursor:pointer; text-align:center; text-decoration:none; line-height:50px; padding:0 16px; box-sizing:border-box; transition:background .15s,border-color .15s; }
+.btn:hover { background:var(--accent-deep); border-color:var(--accent-deep); }
+.btn.plain { background:#fff; color:var(--accent-deep); border-color:var(--line-strong); }
+.btn.plain:hover { background:var(--panel); border-color:var(--line-strong); }
+.cl form + .btn, .cl form + form { margin-top:-6px; }
+.note { padding:13px 15px; border-radius:12px; background:var(--accent-soft); color:var(--ink); font-size:15px; line-height:1.5; }
+.warn { padding:13px 15px; border-radius:12px; background:var(--warn-soft); color:var(--warn); font-size:15px; line-height:1.5; }
+.choices { display:grid; gap:10px; margin-bottom:6px; }
+.cl .body label.choice { position:relative; display:flex; flex-direction:row; align-items:center; gap:16px; padding:16px 18px; border:1px solid var(--line-strong); border-radius:14px; background:#fff; cursor:pointer; font-weight:400; text-align:left; transition:border-color .15s,background .15s,box-shadow .15s; }
+.cl .body label.choice:hover { border-color:#9DB4C6; }
+.choice input { position:absolute; opacity:0; width:1px; height:1px; margin:0; pointer-events:none; }
+.choice .mark { flex:none; width:24px; height:24px; border-radius:50%; border:1.5px solid var(--line-strong); background:#fff center/14px no-repeat; transition:background-color .15s,border-color .15s; }
+.choice .txt { display:grid; gap:3px; min-width:0; flex:1; }
+.choice b { font-weight:500; font-size:16.5px; line-height:1.3; color:var(--ink); }
+.choice small { display:block; color:var(--muted); font-size:14px; line-height:1.45; }
+.choice .num { font-family:var(--mono); font-size:13.5px; color:var(--text); letter-spacing:.01em; }
+.cl .body label.choice:has(input:checked) { border-color:var(--accent); background:var(--accent-soft); box-shadow:inset 0 0 0 1px var(--accent); }
+.choice:has(input:checked) .mark { border-color:var(--accent); background-color:var(--accent); background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+.cl .body label.choice:has(input:focus-visible) { box-shadow:inset 0 0 0 1px var(--accent),0 0 0 3px rgba(1,104,164,.22); }
+.summary { display:grid; border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+.summary div { display:grid; gap:4px; padding:14px 18px; }
+.summary div + div { border-top:1px solid var(--line); }
+.summary span { font:500 11.5px/1.2 var(--mono); letter-spacing:.07em; text-transform:uppercase; color:var(--muted); }
+.summary b { font-weight:500; font-size:16.5px; color:var(--ink); }
+.cl .body input.code { letter-spacing:.35em; text-align:center; font-family:var(--mono); font-size:24px; }
+@media (min-width:720px) {
+  body.cl { display:grid; place-items:center; min-height:100vh; min-height:100dvh; padding:48px 24px; box-sizing:border-box; background:radial-gradient(1200px 600px at 50% -10%,#E3EEF7 0,var(--panel) 60%); }
+  .cl .app { width:100%; max-width:640px; min-height:0; height:auto; margin:0; border-radius:22px; overflow:hidden; box-shadow:0 1px 2px rgba(11,15,20,.05),0 24px 60px -20px rgba(11,15,20,.22); }
+  .cl .brand { padding:16px 32px; }
+  .cl .brand img { height:28px; }
+  .cl .brand span { font-size:12px; }
+  .cl .body { padding:40px 48px 44px; gap:22px; }
+  .cl .body h1 { font-size:30px; }
+  .cl .body p { font-size:17.5px; }
+  .cl .body label { font-size:15.5px; }
+  .cl .body label.choice { padding:20px 22px; gap:18px; }
+  .choice b { font-size:18px; }
+  .choice small { font-size:15px; }
+  .choice .num { font-size:14.5px; }
+  .btn { min-height:56px; line-height:54px; font-size:17px; }
+  .summary b { font-size:18px; }
+  .note, .warn { font-size:16px; }
+}
 </style>`;
 
 const page = (title: string, inner: string) =>
-    `${HEAD(title)}<body>${STYLE}<div class="app">${BRAND('Claims')}<main class="body">${inner}</main></div></body></html>`;
+    `${HEAD(title)}<body class="cl">${STYLE}<div class="app">${BRAND('Claims')}<main class="body">${inner}</main></div></body></html>`;
 
 const notice = (text?: string, kind: 'note' | 'warn' = 'warn') => (text ? `<div class="${kind}" role="alert">${esc(text)}</div>` : '');
 
@@ -110,16 +154,23 @@ export function busyPage(): string {
 
 /** AC 7: the claim type. */
 export function typePage(categories: readonly { title: string; description: string }[], problem?: string): string {
-    const rows = categories.map((c, i) => `<label class="choice"><input type="radio" name="type" value="${i}" required><span>${esc(c.title)}<small>${esc(c.description)}</small></span></label>`).join('\n');
+    const rows = categories.map((c, i) => choice('type', String(i), `<b>${esc(c.title)}</b><small>${esc(c.description)}</small>`)).join('\n');
     return page('What is your claim for?', `<h1>What is your claim for?</h1>${notice(problem)}
-<form method="post" action="/claim/type">${rows}<button class="btn" type="submit">Continue</button></form>`);
+<form method="post" action="/claim/type"><div class="choices">${rows}</div><button class="btn" type="submit">Continue</button></form>`);
 }
 
-/** AC 7: each policy by insurer, cover type and the last 4 characters of its number. */
-export function policyPage(typeTitle: string, policies: readonly { id: string; label: string }[], problem?: string): string {
-    const rows = policies.map((p, i) => `<label class="choice"><input type="radio" name="policy" value="${esc(p.id)}"${i === 0 && policies.length === 1 ? ' checked' : ''} required><span>${esc(p.label)}</span></label>`).join('\n');
-    return page('Which policy?', `<h1>Which policy is this claim on?</h1><p>${esc(typeTitle)}</p>${notice(problem)}
-<form method="post" action="/claim/policy">${rows}<button class="btn" type="submit">Continue</button></form>
+/** One choice card: the hidden radio, its marker beside the text (never above it), and the text. */
+const choice = (name: string, value: string, inner: string, checked = false) =>
+    `<label class="choice"><input type="radio" name="${name}" value="${esc(value)}"${checked ? ' checked' : ''} required><span class="mark" aria-hidden="true"></span><span class="txt">${inner}</span></label>`;
+
+/** What a policy card shows: the insurer, then the cover type and the whole policy number (the client is verified by now). */
+export interface PolicyChoice { id: string; insurer: string; cover: string; number: string }
+
+/** AC 7: each policy by insurer, cover type and its policy number. */
+export function policyPage(typeTitle: string, policies: readonly PolicyChoice[], problem?: string): string {
+    const rows = policies.map((p) => choice('policy', p.id, `<b>${esc(p.insurer)}</b><small>${[esc(p.cover), p.number ? `<span class="num">${esc(p.number)}</span>` : ''].filter(Boolean).join(' · ')}</small>`, policies.length === 1)).join('\n');
+    return page('Which policy?', `<div class="eyebrow">${esc(typeTitle)}</div><h1>Which policy is this claim on?</h1>${notice(problem)}
+<form method="post" action="/claim/policy"><div class="choices">${rows}</div><button class="btn" type="submit">Continue</button></form>
 <a class="btn plain" href="/claim/type">Pick another claim type</a>`);
 }
 
@@ -142,7 +193,7 @@ export function openClaimPage(reference: string, claimId: string): string {
 /** AC 9: the client confirms the claim type and the policy. */
 export function confirmPage(typeTitle: string, policy: { id: string; label: string }): string {
     return page('Start your claim', `<h1>Start your claim</h1>
-<p>${esc(typeTitle)}<br>${esc(policy.label)}</p>
+<div class="summary"><div><span>Claim type</span><b>${esc(typeTitle)}</b></div><div><span>Policy</span><b>${esc(policy.label)}</b></div></div>
 <form method="post" action="/claim/start"><input type="hidden" name="policy" value="${esc(policy.id)}"><button class="btn" type="submit">Start my claim</button></form>
 <a class="btn plain" href="/claim/type">Change something</a>`);
 }

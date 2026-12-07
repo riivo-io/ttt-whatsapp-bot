@@ -11,7 +11,7 @@ import { claimLinkRouter, COOKIE, policyLabel, type ClaimLinkDeps, type NumberRe
 import { memoryClaimLinkStore } from '../../src/shareclaim/store';
 import crypto from 'crypto';
 import { normaliseIdNumber } from '../../src/shareclaim/otp';
-import { CLAIM_LINK_CSP, FONT_ONLOAD_HASH } from '../../src/shareclaim/page';
+import { CLAIM_LINK_CSP, FONT_ONLOAD_HASH, policyPage, typePage } from '../../src/shareclaim/page';
 import { HEAD } from '../../src/claimform/page';
 import { sameSite } from '../../src/routes/shareClaim.route';
 import type { Policy } from '../../src/departments/insurance/walkthrough';
@@ -428,7 +428,7 @@ test('AC 5, AC 6: This isn\'t my number takes a name and number, emails once a d
     } finally { await w.close(); }
 });
 
-test('AC 7: the claim type, then only the policies that fit, each as insurer · cover type · last 4', async () => {
+test('AC 7: the claim type, then only the policies that fit, each as insurer · cover type · policy number', async () => {
     const w = await world();
     try {
         const b = await verified(w);
@@ -436,14 +436,14 @@ test('AC 7: the claim type, then only the policies that fit, each as insurer · 
         assert.match(types, /Car accident[\s\S]*Car stolen or hijacked[\s\S]*Windscreen[\s\S]*Household/);
         await b.post('/claim/type', { type: '0' });
         const pols = (await b.get()).text;
-        assert.match(pols, /Santam · Motor Vehicle · ••••3456/);
+        assert.match(pols, /<b>Santam<\/b><small>Motor Vehicle · <span class="num">MV-00123456<\/span><\/small>/);
         assert.doesNotMatch(pols, /Household Contents/);
-        assert.equal(policyLabel(HOME), 'Old Mutual Insure · Household Contents · ••••9981');
+        assert.equal(policyLabel(HOME), 'Old Mutual Insure · Household Contents · HH 9981');
         // Another type.
         await b.get('/claim/type');
         await b.post('/claim/type', { type: '3' });
         const home = (await b.get()).text;
-        assert.match(home, /Old Mutual Insure · Household Contents · ••••9981/);
+        assert.match(home, /<b>Old Mutual Insure<\/b><small>Household Contents · <span class="num">HH 9981<\/span><\/small>/);
         assert.doesNotMatch(home, /Motor Vehicle/);
         // A policy that doesn't fit can't be chosen by posting its id.
         const r = await b.post('/claim/policy', { policy: MOTOR.id });
@@ -495,7 +495,7 @@ test('AC 9, AC 10: confirming opens one claim on that client and policy and goes
         const b = await verified(w);
         await b.post('/claim/type', { type: '1' });
         const confirm = await b.post('/claim/policy', { policy: MOTOR.id });
-        assert.match(confirm.text, /Car stolen or hijacked<br>Santam · Motor Vehicle · ••••3456/);
+        assert.match(confirm.text, /<span>Claim type<\/span><b>Car stolen or hijacked<\/b><\/div><div><span>Policy<\/span><b>Santam · Motor Vehicle · MV-00123456<\/b>/);
         const [one, two] = await Promise.all([b.post('/claim/start', { policy: MOTOR.id }), b.post('/claim/start', { policy: MOTOR.id })]);
         assert.deepEqual(w.opened, [{ contactId: 'contact-1', policy: MOTOR, claimType: 'Motor theft' }], 'a double tap opens one claim');
         const go = [one, two].find((r) => r.res.headers.get('location')?.includes('/claim-form/'))!;
@@ -576,4 +576,21 @@ test("the claim form's font loader is allowed by its hash only: no other script 
     assert.equal(hash, FONT_ONLOAD_HASH);
     assert.match(CLAIM_LINK_CSP, /script-src 'unsafe-hashes' 'sha256-[^']+'(;|$)/);
     assert.doesNotMatch(CLAIM_LINK_CSP, /unsafe-inline'[^;]*script|script-src[^;]*unsafe-inline/);
+});
+
+test('Developer test 7 Dec: each choice is a card with its marker beside the text, no ring after a tap, and a centred card on a laptop', () => {
+    const types = typePage([{ title: 'Car accident', description: 'Your car was in an accident or damaged' }]);
+    // The radio, then the marker, then the text, all inside one row (flex row), so the marker sits beside the text.
+    assert.match(types, /<label class="choice"><input type="radio" name="type" value="0" required><span class="mark" aria-hidden="true"><\/span><span class="txt"><b>Car accident<\/b><small>Your car was in an accident or damaged<\/small><\/span><\/label>/);
+    assert.match(types, /label\.choice \{[^}]*display:flex; flex-direction:row; align-items:center;/);
+    // No outline round the radio after a tap: the ring is for the keyboard only (:focus-visible).
+    assert.doesNotMatch(types, /\.body input:focus \{/);
+    assert.match(types, /label\.choice:has\(input:focus-visible\)/);
+    // A laptop: the page is a card centred on the screen, and the text is larger.
+    assert.match(types, /<body class="cl">/);
+    assert.match(types, /@media \(min-width:720px\) \{\s*body\.cl \{ display:grid; place-items:center;/);
+    // One policy is picked for the client.
+    const one = policyPage('Car accident', [{ id: 'p1', insurer: 'Discovery Insure', cover: 'Motor', number: 'DI-LINK-0195' }]);
+    assert.match(one, /value="p1" checked required/);
+    assert.match(one, /<b>Discovery Insure<\/b><small>Motor · <span class="num">DI-LINK-0195<\/span><\/small>/);
 });

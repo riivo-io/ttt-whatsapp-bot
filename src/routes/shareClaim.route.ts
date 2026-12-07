@@ -30,7 +30,7 @@ import {
 } from '../shareclaim/otp';
 import {
     busyPage, CLAIM_LINK_CSP, codePage, confirmPage, endedPage, errorPage, idPage, laterPage, noCodePage, noPolicyPage, numberPage, offPage, openClaimPage,
-    policyPage, thanksPage, typePage,
+    policyPage, thanksPage, typePage, type PolicyChoice,
 } from '../shareclaim/page';
 import type { NumberRequest } from '../shareclaim/email';
 import type { SendSms } from '../shareclaim/sms';
@@ -68,10 +68,15 @@ export interface ClaimLinkDeps {
     contactNumber?: string | null;
 }
 
-/** AC 7: insurer, cover type and the last 4 characters of the policy number. */
+/**
+ * AC 7: insurer, cover type and the policy number. The user (7 Dec 2026): the client has proved who they are with the code
+ * by now, so the number is shown whole rather than as its last 4 characters.
+ */
+export function policyChoice(p: Policy): PolicyChoice {
+    return { id: p.id, insurer: shortInsurer(p.insurer), cover: p.product, number: p.policyNumber.trim() };
+}
 export function policyLabel(p: Pick<Policy, 'insurer' | 'product' | 'policyNumber'>): string {
-    const tail = p.policyNumber.replace(/[^A-Za-z0-9]/g, '').slice(-4);
-    return [shortInsurer(p.insurer), p.product, tail ? `••••${tail}` : ''].filter(Boolean).join(' · ');
+    return [shortInsurer(p.insurer), p.product, p.policyNumber.trim()].filter(Boolean).join(' · ');
 }
 
 function privateHeaders(res: Response) {
@@ -193,7 +198,7 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
                 if (!category) return html(res, typePage(CLAIM_CATEGORIES, problem));
                 const fit = fitting(await d.policies(s.contact_id!), category.claimType);
                 if (!fit.length) return html(res, noPolicyPage(d.contactNumber));
-                return html(res, policyPage(category.title, fit.map((p) => ({ id: p.id, label: policyLabel(p) })), problem));
+                return html(res, policyPage(category.title, fit.map(policyChoice), problem));
             }
         }
     }
