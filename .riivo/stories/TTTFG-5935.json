@@ -49,9 +49,10 @@
       "task": "Add the claim_link_otp Supabase migration (claim_link_sessions with hashed session token, hashed ID number, contact, masked number, hashed code, expiry, attempts and codes sent; claim_link_events with kind, time, IP, hashed ID, contact and detail; RLS on, no policies) and a Supabase + in-memory store for it",
       "owner": "agent",
       "reason": "schema change and code in this repo",
-      "done": false,
+      "done": true,
       "area": "build",
-      "jira": "TTTFG-5939"
+      "jira": "TTTFG-5939",
+      "verified_by": "agent"
     },
     {
       "task": "Build the ID-and-code service: SA ID check (13 digits + Luhn), contact lookup by ttt_idnumber on the claims CRM (exactly one contact, else no match), last-3-digit mask, 6-digit single-use code hashed with CLAIM_LINK_SECRET, 10-minute expiry, 3 wrong or expired ends the session, the AC 4 limits (3 codes per ID per hour, 60 s between codes, 10 ID numbers per IP per hour) and an event row for every step",
