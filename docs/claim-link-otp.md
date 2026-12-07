@@ -32,14 +32,26 @@ opens a chat with Tina.
 | Rule | Value | Where |
 |---|---|---|
 | Code | 6 digits, single use, 10 minutes | `src/shareclaim/otp.ts` |
-| Wrong codes | 3 end the session; 6 in an hour for one ID number end every session for it | `otp.ts`, `shareClaim.route.ts` |
-| Codes per ID number | 3 an hour, 60 seconds apart (a failed SMS counts) | `codeAllowance` |
-| ID numbers per IP address | 10 an hour | `ipLimitReached` |
+| Wrong codes | 3 end the session, new codes in between or not; each try is taken atomically before the code is compared, so parallel posts get no more; 6 in an hour for one ID number refuse even the right code in any session for it | `otp.ts`, `store.ts` `takeAttempt`, `shareClaim.route.ts` |
+| Codes per ID number | 3 an hour, 60 seconds apart. A send BulkSMS refuses counts too, is recorded as `code-send-failed`, is said on the page and leaves the earlier code working | `codeAllowance` |
+| ID numbers per IP address | 10 an hour (blocked and invalid entries are recorded and count) | `ipLimitReached` |
 | Name-and-number emails | 1 per ID number per 24 hours | `emailAllowed` |
 | Session | 30 minutes, an httpOnly SameSite=Strict cookie on `/claim`; only its SHA-256 is stored | `shareClaim.route.ts` |
 
 A reload or second tab within the code's 10 minutes reuses the code already sent. A new code, or a code that worked,
-clears the code in every session for that ID number.
+clears the code in every session for that ID number. When no code can be sent for the ID number (the 60 seconds, or 3 in
+the hour) and none is still working, the ID page leads to a "Please try again later" page, not the code page.
+
+## The conversation behind a link claim
+
+A link claim has no WhatsApp chat of its own, so its follow-on is put on the claim conversation of the client's mobile
+number (`claim_conversations`), as a new WhatsApp claim's is: it takes the place of an earlier claim's follow-on, which
+then reaches its broker as a Follow-up if its form is submitted later, exactly as on WhatsApp. A claim report the client
+is in the middle of on WhatsApp (touched in the last 72 hours) is kept. **Carry on with CLM-…** rebuilds that claim's
+follow-on the same way, so its Submit reaches the claim pack too.
+
+The link checks a POST's `Origin` against `SIGNING_PUBLIC_URL` and the host the page was served on, so a custom domain in
+front of Tina (`claims.ttt-tax.co.za`) works.
 
 The SMS reads exactly: `Your TTT code is 123456. It expires in 10 minutes. TTT will never ask you for this code.` No link.
 

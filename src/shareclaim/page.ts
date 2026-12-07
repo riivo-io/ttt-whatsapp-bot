@@ -6,9 +6,13 @@
 import { BRAND, esc, HEAD } from '../claimform/page';
 import { CODE_DIGITS } from './otp';
 
-/** No script at all; forms post only to this site; never framed. */
+/**
+ * No script, apart from the one handler the claim form's head uses to load its font without holding up the page
+ * (onload="this.media='all'", allowed by its hash only); forms post only to this site; never framed.
+ */
+export const FONT_ONLOAD_HASH = "'sha256-MhtPZXr7+LpJUY5qtMutB+qWfQtMaPccfe7QXtCcEYc='";
 export const CLAIM_LINK_CSP = [
-    "default-src 'none'", "style-src 'unsafe-inline' https://fonts.googleapis.com", 'font-src https://fonts.gstatic.com', "img-src 'self' data:",
+    "default-src 'none'", `script-src 'unsafe-hashes' ${FONT_ONLOAD_HASH}`, "style-src 'unsafe-inline' https://fonts.googleapis.com", 'font-src https://fonts.gstatic.com', "img-src 'self' data:",
     "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'",
 ].join('; ');
 
@@ -91,6 +95,12 @@ export function endedPage(): string {
     return page('Please start again', `<h1>Please start again</h1>
 <p>This session has ended, and no claim was made. You can start again.</p>
 <form method="post" action="/claim/restart"><button class="btn" type="submit">Start again</button></form>`);
+}
+
+/** AC 4: no code can be sent for this ID number now (the 60 seconds, or 3 in the hour). No claim exists. */
+export function laterPage(text: string): string {
+    return page('Please try later', `<h1>Please try again later</h1><p>${esc(text)}</p>
+<form method="post" action="/claim/restart"><button class="btn plain" type="submit">Start again</button></form>`);
 }
 
 /** AC 4: one connection tried too many ID numbers. */

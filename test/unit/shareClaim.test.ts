@@ -9,7 +9,11 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { claimLinkRouter, COOKIE, policyLabel, type ClaimLinkDeps, type NumberRequest, type OpenClaimRef } from '../../src/routes/shareClaim.route';
 import { memoryClaimLinkStore } from '../../src/shareclaim/store';
+import crypto from 'crypto';
 import { normaliseIdNumber } from '../../src/shareclaim/otp';
+import { CLAIM_LINK_CSP, FONT_ONLOAD_HASH } from '../../src/shareclaim/page';
+import { HEAD } from '../../src/claimform/page';
+import { sameSite } from '../../src/routes/shareClaim.route';
 import type { Policy } from '../../src/departments/insurance/walkthrough';
 
 function saId(first12: string): string {
@@ -39,14 +43,15 @@ interface World {
     close: () => Promise<void>;
 }
 
-async function world(o: { policies?: Policy[]; smsOk?: boolean } = {}): Promise<World> {
+async function world(o: { policies?: Policy[]; smsOk?: boolean } = {}): Promise<World & { gateway: { ok: boolean } }> {
     const store = memoryClaimLinkStore();
     const clock = { now: new Date('2026-12-07T10:00:00Z') };
-    const w = { store, sms: [], requests: [], opened: [], continued: [], open: [], policies: o.policies ?? [MOTOR, HOME], clock } as unknown as World;
+    const gateway = { ok: o.smsOk ?? true };
+    const w = { store, sms: [], requests: [], opened: [], continued: [], open: [], policies: o.policies ?? [MOTOR, HOME], clock, gateway } as unknown as World & { gateway: { ok: boolean } };
     const deps: ClaimLinkDeps = {
         store, secret: 's'.repeat(32), publicUrl: 'http://localhost', now: () => clock.now,
         findClient: async (id) => (id === ID_CLIENT ? { contactId: 'contact-1', mobile: PHONE } : id === ID_NO_MOBILE ? { contactId: 'contact-2', mobile: null } : null),
-        sendSms: async (to, body) => { w.sms.push({ to, body }); return o.smsOk ?? true; },
+        sendSms: async (to, body) => { w.sms.push({ to, body }); return gateway.ok; },
         notify: async (r) => { w.requests.push(r); return { to: r.contactId ? 'marne@ttt.test' : 'team@ttt.test', sent: true }; },
         policies: async () => w.policies,
         openClaims: async () => w.open,
@@ -256,13 +261,113 @@ test('AC 4, AC 5: Send a new code waits 60 seconds, sends at most 3 an hour, and
     } finally { await w.close(); }
 });
 
-test('AC 4: a failed SMS is recorded, counts towards the limits, and the page reads the same', async () => {
+test('AC 4: a failed SMS says so, is recorded, counts towards the limits and leaves the earlier code working', async () => {
     const w = await world({ smsOk: false });
     try {
-        const r = await browser(w).post('/claim/id', { idNumber: ID_CLIENT });
+        const b = browser(w);
+        let r = await b.post('/claim/id', { idNumber: ID_CLIENT });
         assert.match(r.text, /ending in •••887/);
-        const sent = w.store.events.find((e) => e.kind === 'code-sent')!;
-        assert.equal(sent.detail.delivered, false);
+        assert.match(r.text, /We couldn&#39;t send the code just now/);
+        assert.deepEqual(kinds(w).filter((k) => k.startsWith('code-')), ['code-send-failed']);
+        // Nothing to check yet: no try is used and the session stays.
+        r = await b.post('/claim/code', { code: '123456' });
+        assert.match(r.text, /There&#39;s no code to check yet/);
+        assert.equal(kinds(w).includes('code-failed'), false);
+        // The 60 seconds count from the failed send too.
+        w.gateway.ok = true;
+        r = await b.post('/claim/resend');
+        assert.match(r.text, /You can ask for a new one in 60 seconds/);
+        later(w, 61);
+        await b.post('/claim/resend');
+        const good = codeOf(w);
+        // A later send that fails leaves that code working.
+        later(w, 61);
+        w.gateway.ok = false;
+        r = await b.post('/claim/resend');
+        assert.match(r.text, /We couldn&#39;t send the code just now/);
+        assert.doesNotMatch(r.text, /We sent you a new code/);
+        // The hour's 3 sends are used up, failed ones included.
+        later(w, 61);
+        r = await b.post('/claim/resend');
+        assert.match(r.text, /most codes we can for now/);
+        await b.post('/claim/code', { code: good });
+        assert.match((await b.get()).text, /What is your claim for\?/);
+    } finally { await w.close(); }
+});
+
+test('AC 4: three wrong codes end the session even with new codes in between', async () => {
+    const w = await world();
+    try {
+        const b = browser(w);
+        await b.post('/claim/id', { idNumber: ID_CLIENT });
+        const wrong = () => (codeOf(w) === '000000' ? '111111' : '000000');
+        await b.post('/claim/code', { code: wrong() });
+        await b.post('/claim/code', { code: wrong() });
+        later(w, 61);
+        const r = await b.post('/claim/resend');
+        assert.match(r.text, /We sent you a new code/);
+        await b.post('/claim/code', { code: wrong() });
+        assert.match((await b.get()).text, /This session has ended/);
+        assert.equal(w.store.events.filter((e) => e.kind === 'code-failed').length, 3);
+    } finally { await w.close(); }
+});
+
+test('AC 4: codes posted in parallel get no more than three tries', async () => {
+    const w = await world();
+    try {
+        const b = browser(w);
+        await b.post('/claim/id', { idNumber: ID_CLIENT });
+        const right = codeOf(w);
+        const guesses = Array.from({ length: 20 }, (_, i) => String(i).padStart(6, '0')).filter((g) => g !== right);
+        await Promise.all(guesses.map((code) => b.post('/claim/code', { code })));
+        assert.equal(w.store.events.filter((e) => e.kind === 'code-failed').length, 3);
+        await b.post('/claim/code', { code: right });
+        assert.match((await b.get()).text, /This session has ended/);
+    } finally { await w.close(); }
+});
+
+test('AC 4: after 6 wrong codes for an ID number in an hour, even the right code is refused in a new session', async () => {
+    const w = await world();
+    try {
+        const first = browser(w);
+        await first.post('/claim/id', { idNumber: ID_CLIENT });
+        const right = codeOf(w);
+        const wrong = right === '000000' ? '111111' : '000000';
+        for (let i = 0; i < 3; i++) await first.post('/claim/code', { code: wrong });
+        later(w, 61);
+        const second = browser(w);
+        await second.post('/claim/id', { idNumber: ID_CLIENT });
+        for (let i = 0; i < 3; i++) await second.post('/claim/code', { code: wrong });
+        const third = browser(w);
+        later(w, 61);
+        await third.post('/claim/id', { idNumber: ID_CLIENT });
+        await third.post('/claim/code', { code: codeOf(w) });
+        assert.match((await third.get()).text, /This session has ended/);
+        assert.equal(kinds(w).includes('code-verified'), false);
+    } finally { await w.close(); }
+});
+
+test('AC 4: with no code allowed, the ID page leads to a try-later page, not a code page', async () => {
+    const w = await world();
+    try {
+        const b = browser(w);
+        await b.post('/claim/id', { idNumber: ID_CLIENT });
+        await b.post('/claim/code', { code: codeOf(w) });
+        // Used at once; a new visit within the 60 seconds can't get a code yet.
+        const again = await browser(w).post('/claim/id', { idNumber: ID_CLIENT });
+        assert.match(again.text, /Please wait a minute, then start again/);
+        assert.doesNotMatch(again.text, /name="code"/);
+        later(w, 61);
+        const b2 = browser(w);
+        await b2.post('/claim/id', { idNumber: ID_CLIENT });
+        later(w, 61);
+        await b2.post('/claim/resend');
+        assert.equal(w.sms.length, 3);
+        // Once that code has expired, the hour's 3 codes are used: no code page, no fourth code.
+        later(w, 10 * 60 + 1);
+        const done = await browser(w).post('/claim/id', { idNumber: ID_CLIENT });
+        assert.match(done.text, /Please try again in an hour/);
+        assert.equal(w.sms.length, 3);
     } finally { await w.close(); }
 });
 
@@ -439,8 +544,36 @@ test('AC 11: every ID number, code sent, failed code and request is recorded wit
         assert.equal(byKind('id-entered')[1].contact_id, null);
         assert.equal(byKind('code-failed')[0].contact_id, 'contact-1');
         assert.equal(byKind('number-request')[0].detail.emailTo, 'marne@ttt.test');
+        // An ID number that isn't valid, and one this IP may no longer try, are recorded too.
+        await browser(w, '196.25.1.1').post('/claim/id', { idNumber: '8001015009081' });
+        const invalid = byKind('id-entered').at(-1)!;
+        assert.deepEqual(invalid.detail, { valid: false });
+        assert.equal(invalid.ip, '196.25.1.1');
+        assert.match(invalid.id_hash!, /^[0-9a-f]{64}$/);
+        for (let i = 0; i < 10; i++) await browser(w, '196.25.1.9').post('/claim/id', { idNumber: ID_UNKNOWN });
+        const r = await browser(w, '196.25.1.9').post('/claim/id', { idNumber: ID_CLIENT });
+        assert.equal(r.res.status, 429);
+        const blocked = byKind('id-entered').at(-1)!;
+        assert.deepEqual(blocked.detail, { blocked: 'ip-limit' });
+        assert.equal(blocked.ip, '196.25.1.9');
         const all = JSON.stringify(w.store.events);
-        assert.equal(all.includes(ID_CLIENT) || all.includes(ID_UNKNOWN), false, 'no ID number in the audit');
+        assert.equal(all.includes(ID_CLIENT) || all.includes(ID_UNKNOWN) || all.includes('8001015009081'), false, 'no ID number in the audit');
         assert.equal(all.includes(codeOf(w)), false, 'no code in the audit');
     } finally { await w.close(); }
+});
+
+test('a POST from the host the page was served on is accepted (a custom domain), any other origin is not', () => {
+    assert.equal(sameSite('https://tina.azurewebsites.net', 'https://tina.azurewebsites.net', 'claims.ttt-tax.co.za'), true);
+    assert.equal(sameSite('https://claims.ttt-tax.co.za', 'https://tina.azurewebsites.net', 'claims.ttt-tax.co.za'), true);
+    assert.equal(sameSite('https://evil.example', 'https://tina.azurewebsites.net', 'claims.ttt-tax.co.za'), false);
+    assert.equal(sameSite('null', 'https://tina.azurewebsites.net', 'claims.ttt-tax.co.za'), false);
+    assert.equal(sameSite('https://claims.ttt-tax.co.za', 'https://tina.azurewebsites.net', undefined), false);
+});
+
+test("the claim form's font loader is allowed by its hash only: no other script runs", () => {
+    const handler = /onload="([^"]+)"/.exec(HEAD('x'))![1];
+    const hash = `'sha256-${crypto.createHash('sha256').update(handler).digest('base64')}'`;
+    assert.equal(hash, FONT_ONLOAD_HASH);
+    assert.match(CLAIM_LINK_CSP, /script-src 'unsafe-hashes' 'sha256-[^']+'(;|$)/);
+    assert.doesNotMatch(CLAIM_LINK_CSP, /unsafe-inline'[^;]*script|script-src[^;]*unsafe-inline/);
 });

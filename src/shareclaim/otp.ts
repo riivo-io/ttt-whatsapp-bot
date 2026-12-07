@@ -89,14 +89,17 @@ export async function ipLimitReached(store: ClaimLinkStore, ip: string | null, n
 
 export type CodeAllowance = { ok: true } | { ok: false; reason: 'hourly-limit' } | { ok: false; reason: 'too-soon'; waitSeconds: number };
 
+/** What counts as a code sent for the limits: one the gateway refused counts too, so a failing gateway can't be tried without end. */
+const SENDS = ['code-sent', 'code-send-failed'] as const;
+
 /** AC 4: at most 3 codes for one ID number in an hour, and 60 seconds between two. */
 export async function codeAllowance(store: ClaimLinkStore, idHash: string, now: Date): Promise<CodeAllowance> {
-    const last = await store.lastEvent({ kind: 'code-sent', idHash });
+    const last = await store.lastEvent({ kind: [...SENDS], idHash });
     if (last) {
         const wait = RESEND_AFTER_SECONDS - Math.floor((now.getTime() - Date.parse(last.at)) / 1000);
         if (wait > 0) return { ok: false, reason: 'too-soon', waitSeconds: wait };
     }
-    const sent = await store.countEvents({ kind: 'code-sent', idHash, since: since(now, HOUR) });
+    const sent = await store.countEvents({ kind: [...SENDS], idHash, since: since(now, HOUR) });
     return sent >= MAX_CODES_PER_ID_PER_HOUR ? { ok: false, reason: 'hourly-limit' } : { ok: true };
 }
 

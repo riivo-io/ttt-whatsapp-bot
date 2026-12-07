@@ -166,17 +166,19 @@
       "task": "Fix: AC 4: three wrong codes end the session even across Send a new code (don't reset the count), reserve each attempt atomically before comparing so parallel guesses can't exceed 3, and check the per-ID wrong-code limit before comparing",
       "owner": "agent",
       "reason": "checkpoint 2 feedback",
-      "done": false,
+      "done": true,
       "area": "build",
-      "fix": true
+      "fix": true,
+      "verified_by": "agent"
     },
     {
       "task": "Fix: AC 4: a refused or failed SMS says so on the page, is recorded as code-send-failed (still counted towards the limits) and leaves the earlier code working; /claim/id shows a try-later page, not the code page, when no code can be sent",
       "owner": "agent",
       "reason": "checkpoint 2 feedback",
-      "done": false,
+      "done": true,
       "area": "build",
-      "fix": true
+      "fix": true,
+      "verified_by": "agent"
     },
     {
       "task": "Fix: AC 10: a claim-link claim's Submit reaches the claim pack: its follow-on takes over the conversation on the client's number as a new WhatsApp claim's does (keeping a chat report in progress), /claim/continue points the conversation at the continued claim, and a failure after the claim is created doesn't strand it",
@@ -191,17 +193,19 @@
       "task": "Fix: AC 11: record every ID number entered, including one with a wrong check digit and one blocked by the per-IP limit",
       "owner": "agent",
       "reason": "checkpoint 2 feedback",
-      "done": false,
+      "done": true,
       "area": "build",
-      "fix": true
+      "fix": true,
+      "verified_by": "agent"
     },
     {
       "task": "Fix: Review nits: let the claim form's font load under the claim link's CSP, and accept a POST whose Origin is the host the page was served on (a custom domain)",
       "owner": "agent",
       "reason": "checkpoint 2 feedback",
-      "done": false,
+      "done": true,
       "area": "build",
-      "fix": true
+      "fix": true,
+      "verified_by": "agent"
     }
   ],
   "approval": {

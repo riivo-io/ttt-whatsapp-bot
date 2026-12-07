@@ -26,10 +26,10 @@ import { shortInsurer } from '../departments/insurance/claim';
 import { clientIp } from './signing.route';
 import {
     codeAllowance, codeHash, codeMessage, CODE_MINUTES, emailAllowed, guessLimitReached, hmac, ipLimitReached, lastThree, MAX_WRONG_CODES,
-    newCode, normaliseIdNumber, sameHash, SESSION_MINUTES, sha256,
+    newCode, normaliseIdNumber, RESEND_AFTER_SECONDS, sameHash, SESSION_MINUTES, sha256,
 } from '../shareclaim/otp';
 import {
-    busyPage, CLAIM_LINK_CSP, codePage, confirmPage, endedPage, errorPage, idPage, noCodePage, noPolicyPage, numberPage, offPage, openClaimPage,
+    busyPage, CLAIM_LINK_CSP, codePage, confirmPage, endedPage, errorPage, idPage, laterPage, noCodePage, noPolicyPage, numberPage, offPage, openClaimPage,
     policyPage, thanksPage, typePage,
 } from '../shareclaim/page';
 import type { NumberRequest } from '../shareclaim/email';
@@ -81,6 +81,13 @@ function privateHeaders(res: Response) {
     });
 }
 
+/** A POST's Origin is this site's: SIGNING_PUBLIC_URL's origin, or the host the request was made to. */
+export function sameSite(origin: string, publicUrl: string, host: string | undefined): boolean {
+    let o: URL;
+    try { o = new URL(origin); } catch { return false; }
+    return o.origin === new URL(publicUrl).origin || (!!host && o.host === host.toLowerCase());
+}
+
 function readCookie(req: Request): string | null {
     for (const part of String(req.headers.cookie ?? '').split(';')) {
         const [k, ...v] = part.trim().split('=');
@@ -101,8 +108,9 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         if (!d) return void res.status(404).type('html').send(offPage());
         if (req.method === 'POST') {
             // Forms post only from this site. Browsers send Origin on a POST; a different one is someone else's page.
+            // The host the page was served on counts too (a custom domain in front of SIGNING_PUBLIC_URL's host).
             const origin = req.headers.origin;
-            if (origin && origin !== new URL(d.publicUrl).origin) return void res.status(403).type('html').send(errorPage());
+            if (origin && !sameSite(origin, d.publicUrl, req.headers.host)) return void res.status(403).type('html').send(errorPage());
         }
         res.locals.deps = d;
         next();
@@ -113,7 +121,7 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
     const html = (res: Response, body: string, status = 200) => void res.status(status).type('html').send(body);
     const see = (res: Response, to = '/claim') => void res.redirect(303, to);
 
-    const event = (d: ClaimLinkDeps, req: Request, s: Pick<ClaimLinkSession, 'id' | 'id_hash' | 'contact_id'> | null, kind: ClaimLinkEvent['kind'], detail: Record<string, unknown> = {}) =>
+    const event = (d: ClaimLinkDeps, req: Request, s: { id: string | null; id_hash: string; contact_id: string | null } | null, kind: ClaimLinkEvent['kind'], detail: Record<string, unknown> = {}) =>
         d.store.addEvent({ at: nowOf(d).toISOString(), kind, session_id: s?.id ?? null, ip: clientIp(req), id_hash: s?.id_hash ?? null, contact_id: s?.contact_id ?? null, detail });
 
     function setCookie(d: ClaimLinkDeps, res: Response, token: string) {
@@ -142,23 +150,29 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         await event(d, req, s, 'session-ended', { reason: why });
     }
 
-    /** Sends a code to the session's number, or says why not (AC 4). A failed send is recorded and the page says the same. */
-    async function sendCode(d: ClaimLinkDeps, req: Request, s: ClaimLinkSession): Promise<{ sent: boolean; info?: string }> {
+    /**
+     * Sends a code to the session's number, or says why not (AC 4). A send the gateway refuses is recorded as such, counts
+     * towards the limits, leaves the earlier code working and is said on the page. The session's wrong-code count is never
+     * reset: three wrong codes end it, however many codes were sent.
+     */
+    async function sendCode(d: ClaimLinkDeps, req: Request, s: ClaimLinkSession): Promise<{ sent: boolean; refused?: 'too-soon' | 'hourly-limit'; info?: string }> {
         const allowed = await codeAllowance(d.store, s.id_hash, nowOf(d));
         if (!allowed.ok) {
-            return { sent: false, info: allowed.reason === 'too-soon'
+            return { sent: false, refused: allowed.reason, info: allowed.reason === 'too-soon'
                 ? `We've just sent you a code. You can ask for a new one in ${allowed.waitSeconds} seconds.`
                 : "We've sent the most codes we can for now. Please use the last code we sent, or try again in an hour." };
         }
         const code = newCode();
         const expires = new Date(nowOf(d).getTime() + CODE_MINUTES * 60_000).toISOString();
+        if (!(await d.sendSms(s.phone!, codeMessage(code)))) {
+            await event(d, req, s, 'code-send-failed', { channel: 'sms' });
+            return { sent: false, info: `We couldn't send the code just now. Please tap Send a new code in ${RESEND_AFTER_SECONDS} seconds.` };
+        }
         // The new code replaces every earlier one for this ID number, in this session and any other.
         await d.store.clearCodes(s.id_hash);
-        await d.store.updateSession(s.id, { code_hash: codeHash(d.secret, s.id_hash, code), code_expires_at: expires, failed_attempts: 0 });
-        const delivered = await d.sendSms(s.phone!, codeMessage(code));
-        // Counted towards the limits whether or not the gateway took it, so a failing gateway can't be made to send without end.
-        await event(d, req, s, 'code-sent', { channel: 'sms', delivered });
-        return { sent: delivered };
+        await d.store.updateSession(s.id, { code_hash: codeHash(d.secret, s.id_hash, code), code_expires_at: expires });
+        await event(d, req, s, 'code-sent', { channel: 'sms' });
+        return { sent: true };
     }
 
     async function render(d: ClaimLinkDeps, req: Request, res: Response, s: ClaimLinkSession | null, problem?: string) {
@@ -200,10 +214,16 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
     router.post('/id', form, handle(async (d, req, res) => {
         const now = nowOf(d);
         const ip = clientIp(req);
-        if (await ipLimitReached(d.store, ip, now)) return html(res, busyPage(), 429);
-        const id = normaliseIdNumber(String(req.body?.idNumber ?? ''));
-        if (!id) return html(res, idPage("That isn't a valid South African ID number. Please check it and try again."));
-        const idHash = hmac(d.secret, 'id', id);
+        const raw = String(req.body?.idNumber ?? '').slice(0, 40);
+        const id = normaliseIdNumber(raw);
+        // AC 11: every ID number entered is recorded, as a hash: one that isn't valid and one this IP may not try too.
+        const idHash = hmac(d.secret, 'id', id ?? raw.replace(/[\s-]/g, ''));
+        const blocked = await ipLimitReached(d.store, ip, now);
+        if (blocked || !id) {
+            await event(d, req, { id: null, id_hash: idHash, contact_id: null }, 'id-entered', blocked ? { blocked: 'ip-limit' } : { valid: false });
+            if (blocked) return html(res, busyPage(), 429);
+            return html(res, idPage("That isn't a valid South African ID number. Please check it and try again."));
+        }
         const client = await d.findClient(id);
         const phone = client?.mobile ?? null;
         const token = crypto.randomBytes(32).toString('base64url');
@@ -225,6 +245,13 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
                 return html(res, codePage(s.masked ?? ''));
             }
             const r = await sendCode(d, req, s);
+            // No code can go now, and this session holds none: the client can only come back later.
+            if (r.refused) {
+                await end(d, req, s, 'code-limit');
+                return html(res, laterPage(r.refused === 'too-soon'
+                    ? "We've just sent a code for this ID number. Please wait a minute, then start again."
+                    : "We've sent the most codes we can for this ID number for now. Please try again in an hour."));
+            }
             return html(res, codePage(s.masked ?? '', undefined, r.info));
         }
         see(res);
@@ -235,8 +262,21 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         const s = await session(d, req);
         if (!s || s.status !== 'code-sent') return see(res);
         const now = nowOf(d);
-        if (!s.code_hash || !s.code_expires_at || Date.parse(s.code_expires_at) <= now.getTime()) {
-            await end(d, req, s, s.code_hash ? 'code-expired' : 'no-code-to-check');
+        // No code yet (the SMS failed) or it was replaced elsewhere: nothing to check, and no try is used.
+        if (!s.code_hash || !s.code_expires_at) return html(res, codePage(s.masked ?? '', "There's no code to check yet. Please tap Send a new code."));
+        if (Date.parse(s.code_expires_at) <= now.getTime()) {
+            await end(d, req, s, 'code-expired');
+            return see(res);
+        }
+        // Too many wrong codes for this ID number across its sessions: checked before this code is.
+        if (await guessLimitReached(d.store, s.id_hash, now)) {
+            await end(d, req, s, 'wrong-codes');
+            return see(res);
+        }
+        // One of the session's three tries is taken before the code is compared, so parallel requests can't take more.
+        const attempt = await d.store.takeAttempt(s.id, MAX_WRONG_CODES);
+        if (attempt === null) {
+            await end(d, req, s, 'wrong-codes');
             return see(res);
         }
         const typed = String(req.body?.code ?? '').replace(/\D/g, '');
@@ -247,8 +287,7 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
             await event(d, req, s, 'code-verified');
             return see(res);
         }
-        const wrong = s.failed_attempts + 1;
-        await d.store.updateSession(s.id, { failed_attempts: wrong });
+        const wrong = attempt;
         await event(d, req, s, 'code-failed', { attempt: wrong });
         if (wrong >= MAX_WRONG_CODES || await guessLimitReached(d.store, s.id_hash, now)) {
             await end(d, req, s, 'wrong-codes');
@@ -262,7 +301,7 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         const s = await session(d, req);
         if (!s || s.status !== 'code-sent' || !s.phone) return see(res);
         const r = await sendCode(d, req, s);
-        html(res, codePage(s.masked ?? '', undefined, r.info ?? 'We sent you a new code. The one before it no longer works.'));
+        html(res, codePage(s.masked ?? '', undefined, r.sent ? 'We sent you a new code. The one before it no longer works.' : r.info));
     }));
 
     // AC 5: "This isn't my number".
