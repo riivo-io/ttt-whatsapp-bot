@@ -61,7 +61,7 @@
       "area": "build"
     },
     {
-      "task": "Send the code through a WhatsApp authentication template (CLAIM_LINK_OTP_TEMPLATE / _LANG, copy-code button, no link) with metaWhatsAppService.sendTemplate; a failed send is logged and the page says the same",
+      "task": "Send the code by SMS through BulkSMS's API (BULKSMS_USERNAME / BULKSMS_PASSWORD), plain text with only the code, the 10-minute expiry and that TTT will never ask for it, no link; a failed send is logged and the page says the same",
       "owner": "agent",
       "reason": "code in this repo",
       "done": false,
@@ -111,11 +111,11 @@
       "jira": "TTTFG-5936"
     },
     {
-      "task": "Register a WhatsApp authentication template (copy-code button, 10-minute expiry footer) on TTT's Meta account and tell me its name",
+      "task": "Add BULKSMS_USERNAME and BULKSMS_PASSWORD (the CRM's BulkSMS account, riivo_BulkSMS_*) to Tina's local .env",
       "owner": "developer",
-      "reason": "the Meta business account is a third-party account",
+      "reason": "secrets are the developer's",
       "done": false,
-      "area": "third-party-account"
+      "area": "secret"
     },
     {
       "task": "Add the Claim link option to riivo_claim's Channel choice in DEV (2Tables, ttt-solutions) and tell me its value",
@@ -132,7 +132,7 @@
       "area": "secret"
     },
     {
-      "task": "Add CLAIMS_IA_TEAM_EMAIL (the Insurance and Advice team's mailbox) and CLAIM_LINK_OTP_TEMPLATE to Tina's local .env",
+      "task": "Add CLAIMS_IA_TEAM_EMAIL (the Insurance and Advice team's mailbox) to Tina's local .env",
       "owner": "developer",
       "reason": "environment settings are the developer's",
       "done": false,
@@ -155,9 +155,9 @@
     }
   ],
   "approval": {
-    "at": "2026-12-07T10:58:09.693Z",
+    "at": "2026-12-07T11:09:51.365Z",
     "by": "ad.hiemstra@gmail.com",
-    "plan_hash": "sha256:b5b1acd8520f72454ca788c8e3d49ce10c8c50714858eb2e2eff4e3beb55d9b6",
+    "plan_hash": "sha256:a3984f89d284a1090e1f8e863b6f5dad07eec2c3dcf0eab68615b7b76cb7f090",
     "risky": [
       {
         "id": "R1",
