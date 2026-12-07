@@ -586,6 +586,8 @@ test('Developer test 7 Dec: each choice is a card with its marker beside the tex
     // No outline round the radio after a tap: the ring is for the keyboard only (:focus-visible).
     assert.doesNotMatch(types, /\.body input:focus \{/);
     assert.match(types, /label\.choice:has\(input:focus-visible\)/);
+    // The pick shows on the marker without CSS :has (older phones), through the sibling selector.
+    assert.match(types, /\.choice input:checked \+ \.mark \{ border-color:var\(--accent\); background-color:var\(--accent\);/);
     // A laptop: the page is a card centred on the screen, and the text is larger.
     assert.match(types, /<body class="cl">/);
     assert.match(types, /@media \(min-width:720px\) \{\s*body\.cl \{ display:grid; place-items:center;/);

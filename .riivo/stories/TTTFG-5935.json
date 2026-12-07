@@ -251,6 +251,15 @@
       "area": "build",
       "fix": true,
       "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Code review: the picked choice shows only through CSS :has, so on older phones nothing changes on a tap; show the marker's tick without :has, anchor the 'please pick one' bubble to the card, stop the 560-719px page scrolling by 48px, and fix the policyLabel and header comments",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
     }
   ],
   "approval": {
@@ -301,10 +310,10 @@
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "One route, /claim, for everyone; its first page (idPage in src/shareclaim/page.ts) has only an ID number field and no client data, tested in test/unit/shareClaim.test.ts AC 1."
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "One route for everyone, mounted at /claim in src/server.ts; with no session, GET /claim renders idPage (src/shareclaim/page.ts), which has only an ID-number field and no client data; tested in test/unit/shareClaim.test.ts AC 1."
         }
       },
       {
@@ -318,10 +327,10 @@
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "codePage shows the exact sentence with only lastThree(phone) (•••887), never the name or email, and sendCode texts only the session's CRM mobile, tested in shareClaim.test.ts AC 2."
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "On a match with an SMS-capable mobile, POST /claim/id sends the code to that contact's normalised number only and renders codePage with the exact wording and •••+lastThree, with no name or email; tested in shareClaim.test.ts AC 2."
         }
       },
       {
@@ -335,10 +344,10 @@
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "No match, several matches and a contact with no usable mobile all get status no-code, which shows noCodePage with the exact message and the shared numberForm, and no SMS is sent, tested in shareClaim.test.ts AC 3."
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "No match, several matches, or a contact without a usable mobile all set status no-code, send nothing, and render noCodePage with the exact message and the shared numberForm used by AC 5; tested in shareClaim.test.ts AC 3."
         }
       },
       {
@@ -353,10 +362,10 @@
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "otp.ts and shareClaim.route.ts give a 6-digit code valid 10 minutes and cleared on use, end the session after 3 wrong codes (never reset by a resend) or on an expired code, cap codes at 3 per ID number an hour and 60 s apart, cap ID entries at 10 per IP an hour, and the SMS text is code, expiry and warning with no link; all tested in claimLinkOtp.test.ts and shareClaim.test.ts."
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "src/shareclaim/otp.ts: 6-digit random code, 10-minute expiry, single use (clearCodes on verify), 3 wrong codes or an expired code end the session, and codeMessage holds only the code, the expiry and the never-ask warning with no link; shareClaim.test.ts and claimLinkOtp.test.ts test the limits of 3 codes per ID per hour, 60 seconds between codes (counted from the audit) and 10 ID entries per IP per hour."
         }
       },
       {
@@ -370,10 +379,10 @@
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "codePage offers Send a new code (/claim/resend, inside the AC 4 limits) and This isn't my number (/claim/number), which takes a name and mobile and always ends on THANKS, with no SMS, no CRM write and no claim, tested in shareClaim.test.ts AC 5/AC 6."
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "codePage offers Send a new code (POST /claim/resend, within the codeAllowance limits) and This isn't my number (GET /claim/number, name and mobile), and POST /claim/number always shows THANKS with no SMS, no CRM write and no claim; tested in shareClaim.test.ts AC 5/AC 6."
         }
       },
       {
@@ -387,27 +396,27 @@
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "claimLinkNotify sends one email to the broker of the client's newest active policy (claimOwner, the WhatsApp rule), else to CLAIMS_IA_TEAM_EMAIL; numberRequestEmail gives the name and number entered, the masked CRM number, the contact link and the call-confirm-then-update steps, never the ID number; emailAllowed caps it at one per ID number in 24 h; tested in claimLinkOtp.test.ts, though brokerFor's choice of policy is untested."
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "claimLinkNotify sends one email to the owner of the client's latest active policy (claimOwner, the WhatsApp rule) or else to the team mailbox, with the given name and number, the masked CRM number, the contact link and the call/confirm/then-update steps; there is no ID number, and emailAllowed caps it at one per ID hash per 24 hours (tests in claimLinkOtp.test.ts and shareClaim.test.ts); the team fallback relies on CLAIMS_IA_TEAM_EMAIL being set."
         }
       },
       {
         "n": 7,
-        "text": "After the code is verified, the client picks a claim type. The form then lists only that client's active policies that fit the claim type, each shown by insurer, cover type and the last 4 characters of the policy number. A client with no fitting policy sees a message to contact TTT, and no claim is created.",
+        "text": "After the code is verified, the client picks a claim type. The form then lists only that client's active policies that fit the claim type, each shown by insurer, cover type and the policy number. A client with no fitting policy sees a message to contact TTT, and no claim is created.",
         "status": "verified",
         "claimed": {
           "by": "agent",
-          "at": "2026-12-07T12:05:27Z",
-          "task": 6
+          "at": "2026-12-07T13:47:59Z",
+          "task": 25
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "After verification typePage offers CLAIM_CATEGORIES, policyPage lists only the active policies that fit (policiesFor) as insurer · cover · ••••last 4 (policyLabel), and no fitting policy shows noPolicyPage with no claim created, tested in shareClaim.test.ts AC 7."
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "Once verified, typePage then policyPage list policiesFor(activePolicies, type) as insurer, cover and the whole policy number, and with no fitting policy noPolicyPage asks the client to contact TTT and creates no claim; tested in shareClaim.test.ts AC 7."
         }
       },
       {
@@ -421,10 +430,10 @@
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "/claim/policy and again /claim/start check openClaims for the chosen policy and show openClaimPage to carry on (/claim/continue) instead of creating a claim, and claimSlot blocks a double tap, tested in shareClaim.test.ts AC 8."
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "POST /claim/policy, and again /claim/start, find an open claim on the chosen policy and render openClaimPage, which continues it through continueClaimFromLink without opening a new one; tested in shareClaim.test.ts AC 8 and claimsDemoHost.test.ts Carry on."
         }
       },
       {
@@ -433,10 +442,10 @@
         "status": "verified",
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "openClaimFromLink calls the synced openLinkClaim (identical to agent commit 409c99f), which creates the claim on the contact and policy with status FNOL logged, channel Claim link (463630002) and claimOwner(policy owner, Insurance and Advice team), tested in the agent repo's test/claims-link-open.test.ts."
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "/claim/start calls openClaimFromLink, which calls the synced openLinkClaim (src/departments/insurance/claim.ts): createClaim with the client's contactId and policyId, status FNOL logged, channel Claim link (mapped to 463630002 in dataverse.ts), and owner claimOwner(policyOwner, insuranceTeam), the same rule as ownerFor; the channel and owner are judged from the code, as this repo's tests check only the status."
         }
       },
       {
@@ -451,10 +460,10 @@
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:26:18Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "71fbf919034c1db437d888dbaae869da7cd02c21",
-          "detail": "openClaimFromLink/continueClaimFromLink call linkClaimFollowOn (src/domain/claimsDemoHost.ts), which runs the same followOnTurn start with guidedForm as openedFollowOn and saves it on the client's conversation, so the page sends the client to Tina's own /claim-form link (answer, upload, sign on the form) and Submit goes through handleClaimsFormDone (with the new claimLinkContact fallback) into the unchanged claimsFormDone and on to the pack; proven in test/unit/claimsDemoHost.test.ts (four TTTFG"
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "linkClaimFollowOn (src/domain/claimsDemoHost.ts) starts the guided-form follow-on on the client's conversation, and handleClaimsFormDone falls back to claimLinkContact, so Submit goes through claimsFormDone to signing and the claim pack; claimsDemoHost.test.ts tests this with the real package."
         }
       },
       {
@@ -469,10 +478,10 @@
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
+          "at": "2026-12-07T13:51:04Z",
           "met": true,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "Every ID entry (including invalid and IP-blocked ones), code sent, failed code and name-and-number request is written to claim_link_events with at, ip, id_hash, contact_id and, for a request, detail.emailTo, tested in shareClaim.test.ts AC 11."
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "claim_link_events (migration 20261207120000_claim_link_otp.sql) records id-entered (invalid and IP-blocked entries too), code-sent, code-send-failed, code-failed and number-request, each with time, IP and contact_id, and emailTo for a request; tested in shareClaim.test.ts AC 11."
         }
       }
     ],
@@ -486,6 +495,6 @@
         "at": "2026-12-07T12:12:37Z"
       }
     ],
-    "updated_at": "2026-12-07T12:26:18Z"
+    "updated_at": "2026-12-07T13:51:04Z"
   }
 }

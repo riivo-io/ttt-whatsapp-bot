@@ -75,6 +75,8 @@ export interface ClaimLinkDeps {
 export function policyChoice(p: Policy): PolicyChoice {
     return { id: p.id, insurer: shortInsurer(p.insurer), cover: p.product, number: p.policyNumber.trim() };
 }
+
+/** AC 9's confirm page: the chosen policy on one line, insurer · cover type · the whole policy number. */
 export function policyLabel(p: Pick<Policy, 'insurer' | 'product' | 'policyNumber'>): string {
     return [shortInsurer(p.insurer), p.product, p.policyNumber.trim()].filter(Boolean).join(' · ');
 }

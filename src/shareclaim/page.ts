@@ -20,7 +20,8 @@ export const CLAIM_LINK_CSP = [
  * The user (7 Dec 2026, testing on a laptop): the choices stacked the radio above the text with a ring round it after a tap,
  * and the page was small and stretched to the full window. So: on a phone the page fills the screen as before; from 720px
  * it is a card in the middle of the screen with larger type. A choice is a whole card with its marker beside the text (never
- * above it), and the picked card shows by its border, fill and a tick (CSS :has, no script); a ring shows only for the keyboard.
+ * above it). The picked card's marker fills with a tick through a sibling selector, so it shows on any browser; where CSS
+ * :has works the whole card also takes the border and fill. No script. A choice card's focus ring shows only for the keyboard.
  */
 const STYLE = `<style>
 body.cl { height:auto; min-height:100%; }
@@ -43,15 +44,18 @@ body.cl { height:auto; min-height:100%; }
 .choices { display:grid; gap:10px; margin-bottom:6px; }
 .cl .body label.choice { position:relative; display:flex; flex-direction:row; align-items:center; gap:16px; padding:16px 18px; border:1px solid var(--line-strong); border-radius:14px; background:#fff; cursor:pointer; font-weight:400; text-align:left; transition:border-color .15s,background .15s,box-shadow .15s; }
 .cl .body label.choice:hover { border-color:#9DB4C6; }
-.choice input { position:absolute; opacity:0; width:1px; height:1px; margin:0; pointer-events:none; }
+.choice input { position:absolute; inset:0; width:100%; height:100%; opacity:0; margin:0; pointer-events:none; }
 .choice .mark { flex:none; width:24px; height:24px; border-radius:50%; border:1.5px solid var(--line-strong); background:#fff center/14px no-repeat; transition:background-color .15s,border-color .15s; }
 .choice .txt { display:grid; gap:3px; min-width:0; flex:1; }
 .choice b { font-weight:500; font-size:16.5px; line-height:1.3; color:var(--ink); }
 .choice small { display:block; color:var(--muted); font-size:14px; line-height:1.45; }
 .choice .num { font-family:var(--mono); font-size:13.5px; color:var(--text); letter-spacing:.01em; }
 .cl .body label.choice:has(input:checked) { border-color:var(--accent); background:var(--accent-soft); box-shadow:inset 0 0 0 1px var(--accent); }
-.choice:has(input:checked) .mark { border-color:var(--accent); background-color:var(--accent); background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+.choice input:checked + .mark { border-color:var(--accent); background-color:var(--accent); background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+.choice input:focus-visible + .mark { box-shadow:0 0 0 3px rgba(1,104,164,.22); }
 .cl .body label.choice:has(input:focus-visible) { box-shadow:inset 0 0 0 1px var(--accent),0 0 0 3px rgba(1,104,164,.22); }
+.cl .body label.choice:has(input:focus-visible) .mark { box-shadow:none; }
+@media (min-width:560px) and (max-width:719px) { .cl .app { min-height:calc(100vh - 48px); min-height:calc(100dvh - 48px); } }
 .summary { display:grid; border:1px solid var(--line); border-radius:14px; overflow:hidden; }
 .summary div { display:grid; gap:4px; padding:14px 18px; }
 .summary div + div { border-top:1px solid var(--line); }
