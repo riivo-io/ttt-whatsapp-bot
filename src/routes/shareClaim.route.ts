@@ -159,7 +159,7 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         const allowed = await codeAllowance(d.store, s.id_hash, nowOf(d));
         if (!allowed.ok) {
             return { sent: false, refused: allowed.reason, info: allowed.reason === 'too-soon'
-                ? `We've just sent you a code. You can ask for a new one in ${allowed.waitSeconds} seconds.`
+                ? `You can ask for a new code in ${allowed.waitSeconds} seconds.`
                 : "We've sent the most codes we can for now. Please use the last code we sent, or try again in an hour." };
         }
         const code = newCode();
@@ -249,7 +249,7 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
             if (r.refused) {
                 await end(d, req, s, 'code-limit');
                 return html(res, laterPage(r.refused === 'too-soon'
-                    ? "We've just sent a code for this ID number. Please wait a minute, then start again."
+                    ? 'A code was asked for this ID number moments ago. Please wait a minute, then start again.'
                     : "We've sent the most codes we can for this ID number for now. Please try again in an hour."));
             }
             return html(res, codePage(s.masked ?? '', undefined, r.info));

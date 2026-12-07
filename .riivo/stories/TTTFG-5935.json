@@ -215,6 +215,15 @@
       "area": "build",
       "fix": true,
       "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Developer test: after a failed SMS, Send a new code within 60 s said \"We've just sent you a code\"; the too-soon wording must not claim a code was sent",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
     }
   ],
   "approval": {
@@ -230,10 +239,6 @@
         "name": "claim_link_otp"
       }
     ]
-  },
-  "handover": {
-    "at": "2026-12-07T12:26:18Z",
-    "evidence": "tests"
   },
   "acks": {
     "verify": {

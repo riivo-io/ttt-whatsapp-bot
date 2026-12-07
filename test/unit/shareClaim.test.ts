@@ -237,7 +237,7 @@ test('AC 4, AC 5: Send a new code waits 60 seconds, sends at most 3 an hour, and
         assert.match(first.text, /This isn't my number/);
         const old = codeOf(w);
         let r = await b.post('/claim/resend');
-        assert.match(r.text, /You can ask for a new one in 60 seconds/);
+        assert.match(r.text, /You can ask for a new code in 60 seconds/);
         assert.equal(w.sms.length, 1);
         later(w, 61);
         r = await b.post('/claim/resend');
@@ -276,7 +276,7 @@ test('AC 4: a failed SMS says so, is recorded, counts towards the limits and lea
         // The 60 seconds count from the failed send too.
         w.gateway.ok = true;
         r = await b.post('/claim/resend');
-        assert.match(r.text, /You can ask for a new one in 60 seconds/);
+        assert.match(r.text, /You can ask for a new code in 60 seconds/);
         later(w, 61);
         await b.post('/claim/resend');
         const good = codeOf(w);
