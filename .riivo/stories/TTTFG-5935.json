@@ -278,7 +278,8 @@
   },
   "handover": {
     "at": "2026-12-07T13:51:20Z",
-    "evidence": "tests"
+    "evidence": "tests",
+    "accepted_at": "2026-12-07T13:57:16Z"
   },
   "acks": {
     "verify": {
