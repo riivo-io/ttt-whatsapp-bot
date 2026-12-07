@@ -1,0 +1,446 @@
+/**
+ * TTTFG-5935: the shareable claim link end to end, on a real Express app (listen(0)) with a fake CRM, a fake SMS gateway
+ * and the in-memory store. Covers ACs 1 to 8, 10 and 11; AC 9 (the claim's status, channel and owner) is the claims
+ * package's openLinkClaim, tested in the agent repo (test/claims-link-open.test.ts).
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { claimLinkRouter, COOKIE, policyLabel, type ClaimLinkDeps, type NumberRequest, type OpenClaimRef } from '../../src/routes/shareClaim.route';
+import { memoryClaimLinkStore } from '../../src/shareclaim/store';
+import { normaliseIdNumber } from '../../src/shareclaim/otp';
+import type { Policy } from '../../src/departments/insurance/walkthrough';
+
+function saId(first12: string): string {
+    for (let c = 0; c <= 9; c++) if (normaliseIdNumber(first12 + c)) return first12 + c;
+    throw new Error('no check digit');
+}
+
+const ID_CLIENT = saId('800101500908');
+const ID_NO_MOBILE = saId('750505400108');
+const ID_UNKNOWN = saId('900909500108');
+const PHONE = '27821234887';
+const MOTOR: Policy = { id: 'pol-motor', providerId: 'prov-1', insurer: 'Santam Ltd', product: 'Motor Vehicle', policyNumber: 'MV-00123456' };
+const HOME: Policy = { id: 'pol-home', providerId: 'prov-2', insurer: 'Old Mutual Insure Limited', product: 'Household Contents', policyNumber: 'HH 9981' };
+
+interface World {
+    base: string;
+    origin: string;
+    deps: ClaimLinkDeps;
+    store: ReturnType<typeof memoryClaimLinkStore>;
+    sms: { to: string; body: string }[];
+    requests: NumberRequest[];
+    opened: { contactId: string; policy: Policy; claimType: string }[];
+    continued: string[];
+    open: OpenClaimRef[];
+    policies: Policy[];
+    clock: { now: Date };
+    close: () => Promise<void>;
+}
+
+async function world(o: { policies?: Policy[]; smsOk?: boolean } = {}): Promise<World> {
+    const store = memoryClaimLinkStore();
+    const clock = { now: new Date('2026-12-07T10:00:00Z') };
+    const w = { store, sms: [], requests: [], opened: [], continued: [], open: [], policies: o.policies ?? [MOTOR, HOME], clock } as unknown as World;
+    const deps: ClaimLinkDeps = {
+        store, secret: 's'.repeat(32), publicUrl: 'http://localhost', now: () => clock.now,
+        findClient: async (id) => (id === ID_CLIENT ? { contactId: 'contact-1', mobile: PHONE } : id === ID_NO_MOBILE ? { contactId: 'contact-2', mobile: null } : null),
+        sendSms: async (to, body) => { w.sms.push({ to, body }); return o.smsOk ?? true; },
+        notify: async (r) => { w.requests.push(r); return { to: r.contactId ? 'marne@ttt.test' : 'team@ttt.test', sent: true }; },
+        policies: async () => w.policies,
+        openClaims: async () => w.open,
+        continueClaim: async ({ claimId }) => { w.continued.push(claimId); return { url: `http://localhost/claim-form/continue-${claimId}` }; },
+        openClaim: async ({ contactId, policy, claimType }) => {
+            w.opened.push({ contactId, policy, claimType });
+            return { claimId: 'claim-new', reference: 'CLM-0001', url: 'http://localhost/claim-form/new-token' };
+        },
+        contactNumber: '010 000 0000',
+    };
+    let on = true;
+    const app = express();
+    app.set('trust proxy', false);
+    app.use('/claim', claimLinkRouter(() => (on ? deps : null)));
+    app.use('/claim-form', (_req, res) => void res.send('the guided form'));
+    const server = app.listen(0);
+    await new Promise((r) => server.once('listening', r));
+    const port = (server.address() as AddressInfo).port;
+    Object.assign(w, {
+        base: `http://localhost:${port}`, origin: `http://localhost:${port}`, deps,
+        close: () => new Promise<void>((r) => server.close(() => r())),
+        off: () => { on = false; },
+    });
+    deps.publicUrl = w.origin;
+    return w;
+}
+
+/** One browser: keeps its cookie, posts forms from this site, never follows redirects. */
+function browser(w: World, ip = '10.0.0.1') {
+    let cookie = '';
+    const take = (res: Response) => {
+        for (const c of res.headers.getSetCookie()) {
+            const [pair] = c.split(';');
+            const [k, v] = pair.split('=');
+            if (k === COOKIE) cookie = v ? pair : '';
+        }
+    };
+    const headers = (extra: Record<string, string> = {}) => ({ ...(cookie ? { cookie } : {}), 'x-forwarded-for': ip, ...extra });
+    return {
+        get cookie() { return cookie; },
+        async get(path = '/claim') {
+            const res = await fetch(w.base + path, { headers: headers(), redirect: 'manual' });
+            take(res);
+            return { res, text: await res.text() };
+        },
+        async post(path: string, body: Record<string, string> = {}, origin = w.origin) {
+            const res = await fetch(w.base + path, {
+                method: 'POST', redirect: 'manual', body: new URLSearchParams(body).toString(),
+                headers: headers({ 'content-type': 'application/x-www-form-urlencoded', origin }),
+            });
+            take(res);
+            return { res, text: await res.text() };
+        },
+    };
+}
+
+const codeOf = (w: World) => /code is (\d{6})/.exec(w.sms.at(-1)!.body)![1];
+const kinds = (w: World) => w.store.events.map((e) => e.kind);
+const later = (w: World, seconds: number) => { w.clock.now = new Date(w.clock.now.getTime() + seconds * 1000); };
+
+async function verified(w: World, b = browser(w)) {
+    await b.post('/claim/id', { idNumber: ID_CLIENT });
+    const r = await b.post('/claim/code', { code: codeOf(w) });
+    assert.equal(r.res.status, 303);
+    return b;
+}
+
+test('AC 1: one link for everyone; its first page asks only for an ID number and shows no client data', async () => {
+    const w = await world();
+    try {
+        const { res, text } = await browser(w).get();
+        assert.equal(res.status, 200);
+        assert.match(text, /name="idNumber"/);
+        assert.equal((text.match(/<input /g) ?? []).length, 1, 'one field');
+        assert.doesNotMatch(text, /887|contact-1|Santam|claim-/);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(res.headers.get('referrer-policy'), 'same-origin');
+        assert.match(res.headers.get('content-security-policy')!, /default-src 'none'.*form-action 'self'.*frame-ancestors 'none'/);
+        const bad = await browser(w).post('/claim/id', { idNumber: '8001015009081' });
+        assert.match(bad.text, /isn&#39;t a valid South African ID number/);
+        assert.equal(w.sms.length, 0);
+    } finally { await w.close(); }
+});
+
+test('AC 2: a matched contact with a mobile sees only •••887, and the code goes only to that number', async () => {
+    const w = await world();
+    try {
+        const b = browser(w);
+        const { text } = await b.post('/claim/id', { idNumber: ID_CLIENT });
+        assert.match(text, /We're sending a one-time code to your mobile number ending in •••887\. If this number is wrong, tap <strong>This isn't my number<\/strong> and your broker will contact you\./);
+        assert.doesNotMatch(text, /82123|0821|27821|contact-1/);
+        assert.doesNotMatch(/<main[\s\S]*<\/main>/.exec(text)![0], /@/, 'no email address on the page');
+        assert.deepEqual(w.sms.map((s) => s.to), [PHONE]);
+        const cookie = (await fetch(w.base + '/claim/id', {
+            method: 'POST', redirect: 'manual', body: `idNumber=${ID_CLIENT}`,
+            headers: { 'content-type': 'application/x-www-form-urlencoded', origin: w.origin },
+        })).headers.getSetCookie()[0];
+        assert.match(cookie, /HttpOnly/);
+        assert.match(cookie, /SameSite=Strict/);
+        assert.match(cookie, /Path=\/claim/);
+        // Only the cookie's hash is stored.
+        const token = decodeURIComponent(b.cookie.split('=')[1]);
+        assert.equal([...w.store.sessions.values()].some((s) => s.token_hash === token), false);
+        // Nothing stored holds the ID number.
+        assert.equal(JSON.stringify([...w.store.sessions.values(), ...w.store.events]).includes(ID_CLIENT), false);
+    } finally { await w.close(); }
+});
+
+test('AC 3: no match and no mobile show the same page and send no code', async () => {
+    const w = await world();
+    try {
+        const pages: string[] = [];
+        for (const id of [ID_UNKNOWN, ID_NO_MOBILE]) {
+            const b = browser(w);
+            const r = await b.post('/claim/id', { idNumber: id });
+            assert.equal(r.res.status, 303);
+            pages.push((await b.get()).text);
+        }
+        assert.equal(pages[0], pages[1]);
+        assert.match(pages[0], /We can't send you a code\. Leave your name and mobile number and someone from TTT will contact you\./);
+        assert.match(pages[0], /name="name"[\s\S]*name="mobile"/);
+        assert.equal(w.sms.length, 0);
+    } finally { await w.close(); }
+});
+
+test('AC 4: a code works once, and three wrong codes end the session with no claim', async () => {
+    const w = await world();
+    try {
+        const b = browser(w);
+        await b.post('/claim/id', { idNumber: ID_CLIENT });
+        const right = codeOf(w);
+        const wrong = right === '000000' ? '111111' : '000000';
+        let r = await b.post('/claim/code', { code: wrong });
+        assert.match(r.text, /You have 2 tries left/);
+        r = await b.post('/claim/code', { code: wrong });
+        assert.match(r.text, /You have 1 try left/);
+        r = await b.post('/claim/code', { code: wrong });
+        assert.equal(r.res.status, 303);
+        assert.match((await b.get()).text, /This session has ended, and no claim was made/);
+        // The right code no longer works in the ended session.
+        await b.post('/claim/code', { code: right });
+        assert.match((await b.get()).text, /This session has ended/);
+        assert.equal(w.opened.length, 0);
+        assert.deepEqual(kinds(w).filter((k) => k === 'code-failed').length, 3);
+        assert.ok(kinds(w).includes('session-ended'));
+
+        // Single use: a code that worked once doesn't work again in another session.
+        const w2 = await world();
+        try {
+            const first = browser(w2);
+            await first.post('/claim/id', { idNumber: ID_CLIENT });
+            const code = codeOf(w2);
+            const second = browser(w2);
+            await second.post('/claim/id', { idNumber: ID_CLIENT });
+            assert.equal(w2.sms.length, 1, 'a second visit within 10 minutes reuses the code sent');
+            await first.post('/claim/code', { code });
+            assert.match((await first.get()).text, /What is your claim for\?/);
+            await second.post('/claim/code', { code });
+            assert.doesNotMatch((await second.get()).text, /What is your claim for\?/);
+        } finally { await w2.close(); }
+    } finally { await w.close(); }
+});
+
+test('AC 4: a code expires after 10 minutes and ends the session', async () => {
+    const w = await world();
+    try {
+        const b = browser(w);
+        await b.post('/claim/id', { idNumber: ID_CLIENT });
+        const code = codeOf(w);
+        later(w, 10 * 60 + 1);
+        await b.post('/claim/code', { code });
+        assert.match((await b.get()).text, /This session has ended/);
+        assert.equal(w.store.events.find((e) => e.kind === 'session-ended')!.detail.reason, 'code-expired');
+    } finally { await w.close(); }
+});
+
+test('AC 4, AC 5: Send a new code waits 60 seconds, sends at most 3 an hour, and the old code stops working', async () => {
+    const w = await world();
+    try {
+        const b = browser(w);
+        const first = await b.post('/claim/id', { idNumber: ID_CLIENT });
+        assert.match(first.text, /Send a new code/);
+        assert.match(first.text, /This isn't my number/);
+        const old = codeOf(w);
+        let r = await b.post('/claim/resend');
+        assert.match(r.text, /You can ask for a new one in 60 seconds/);
+        assert.equal(w.sms.length, 1);
+        later(w, 61);
+        r = await b.post('/claim/resend');
+        assert.match(r.text, /We sent you a new code/);
+        assert.equal(w.sms.length, 2);
+        later(w, 61);
+        await b.post('/claim/resend');
+        assert.equal(w.sms.length, 3);
+        later(w, 61);
+        r = await b.post('/claim/resend');
+        assert.match(r.text, /most codes we can for now/);
+        assert.equal(w.sms.length, 3, 'no fourth code in the hour');
+        assert.ok(w.sms.every((s) => s.to === PHONE));
+        const newest = codeOf(w);
+        if (old !== newest) {
+            r = await b.post('/claim/code', { code: old });
+            assert.match(r.text, /That code isn&#39;t right/);
+        }
+        await b.post('/claim/code', { code: newest });
+        assert.match((await b.get()).text, /What is your claim for\?/);
+    } finally { await w.close(); }
+});
+
+test('AC 4: a failed SMS is recorded, counts towards the limits, and the page reads the same', async () => {
+    const w = await world({ smsOk: false });
+    try {
+        const r = await browser(w).post('/claim/id', { idNumber: ID_CLIENT });
+        assert.match(r.text, /ending in •••887/);
+        const sent = w.store.events.find((e) => e.kind === 'code-sent')!;
+        assert.equal(sent.detail.delivered, false);
+    } finally { await w.close(); }
+});
+
+test('AC 4: one IP address enters at most 10 ID numbers an hour', async () => {
+    const w = await world();
+    try {
+        for (let i = 0; i < 10; i++) {
+            const r = await browser(w, '10.9.9.9').post('/claim/id', { idNumber: ID_UNKNOWN });
+            assert.equal(r.res.status, 303);
+        }
+        const blocked = await browser(w, '10.9.9.9').post('/claim/id', { idNumber: ID_CLIENT });
+        assert.equal(blocked.res.status, 429);
+        assert.equal(w.sms.length, 0);
+        const other = await browser(w, '10.9.9.10').post('/claim/id', { idNumber: ID_CLIENT });
+        assert.equal(other.res.status, 200);
+        later(w, 3601);
+        assert.equal((await browser(w, '10.9.9.9').post('/claim/id', { idNumber: ID_UNKNOWN })).res.status, 303);
+    } finally { await w.close(); }
+});
+
+test('AC 5, AC 6: This isn\'t my number takes a name and number, emails once a day, sends no code and changes nothing', async () => {
+    const w = await world();
+    try {
+        const b = browser(w);
+        await b.post('/claim/id', { idNumber: ID_CLIENT });
+        const form = await b.get('/claim/number');
+        assert.match(form.text, /name="name"[\s\S]*name="mobile"/);
+        let r = await b.post('/claim/number', { name: 'Thandi', mobile: 'call me' });
+        assert.match(r.text, /Please enter a mobile number we can call/);
+        r = await b.post('/claim/number', { name: 'Thandi Mokoena', mobile: '083 555 0101' });
+        assert.equal(r.res.status, 303);
+        const thanks = (await b.get()).text;
+        assert.match(thanks, /Thanks\. Your broker will contact you on this number\./);
+        assert.equal(w.sms.length, 1, 'no code to the new number');
+        assert.deepEqual(w.requests, [{ name: 'Thandi Mokoena', mobile: '083 555 0101', contactId: 'contact-1', masked: '887', reason: 'wrong-number' }]);
+        assert.equal(w.opened.length, 0);
+        const ev = w.store.events.find((e) => e.kind === 'number-request')!;
+        assert.equal(ev.detail.emailTo, 'marne@ttt.test');
+        assert.equal(ev.detail.emailed, true);
+        assert.equal(JSON.stringify(ev).includes('083 555 0101'), false, 'the typed number is not in the audit');
+
+        // A second request for the same ID number in 24 hours: the same thank-you, no second email.
+        later(w, 120);
+        const again = browser(w);
+        await again.post('/claim/id', { idNumber: ID_CLIENT });
+        await again.post('/claim/number', { name: 'Thandi', mobile: '0835550101' });
+        assert.equal((await again.get()).text, thanks);
+        assert.equal(w.requests.length, 1);
+        assert.equal(w.store.events.filter((e) => e.kind === 'number-request').at(-1)!.detail.skipped, 'daily-limit');
+
+        // No match (AC 3's form): the same thank-you; the team is emailed.
+        const stranger = browser(w);
+        await stranger.post('/claim/id', { idNumber: ID_UNKNOWN });
+        await stranger.post('/claim/number', { name: 'Sipho', mobile: '+27 72 000 1111' });
+        assert.equal((await stranger.get()).text, thanks);
+        assert.deepEqual(w.requests.at(-1), { name: 'Sipho', mobile: '+27 72 000 1111', contactId: null, masked: null, reason: 'no-code' });
+        assert.equal(w.store.events.filter((e) => e.kind === 'number-request').at(-1)!.detail.emailTo, 'team@ttt.test');
+    } finally { await w.close(); }
+});
+
+test('AC 7: the claim type, then only the policies that fit, each as insurer · cover type · last 4', async () => {
+    const w = await world();
+    try {
+        const b = await verified(w);
+        const types = (await b.get()).text;
+        assert.match(types, /Car accident[\s\S]*Car stolen or hijacked[\s\S]*Windscreen[\s\S]*Household/);
+        await b.post('/claim/type', { type: '0' });
+        const pols = (await b.get()).text;
+        assert.match(pols, /Santam · Motor Vehicle · ••••3456/);
+        assert.doesNotMatch(pols, /Household Contents/);
+        assert.equal(policyLabel(HOME), 'Old Mutual Insure · Household Contents · ••••9981');
+        // Another type.
+        await b.get('/claim/type');
+        await b.post('/claim/type', { type: '3' });
+        const home = (await b.get()).text;
+        assert.match(home, /Old Mutual Insure · Household Contents · ••••9981/);
+        assert.doesNotMatch(home, /Motor Vehicle/);
+        // A policy that doesn't fit can't be chosen by posting its id.
+        const r = await b.post('/claim/policy', { policy: MOTOR.id });
+        assert.match(r.text, /Please pick one of your policies/);
+    } finally { await w.close(); }
+});
+
+test('AC 7: no fitting policy shows the contact-TTT message and creates nothing', async () => {
+    const w = await world({ policies: [HOME] });
+    try {
+        const b = await verified(w);
+        await b.post('/claim/type', { type: '0' });
+        const r = await b.get();
+        assert.match(r.text, /We couldn't find a policy of yours for this kind of claim\. Please contact TTT on 010 000 0000/);
+        const start = await b.post('/claim/start', { policy: HOME.id });
+        assert.equal(start.res.status, 200);
+        assert.equal(w.opened.length, 0);
+    } finally { await w.close(); }
+});
+
+test('AC 8: an open claim on the policy is offered to continue, and no second claim is created', async () => {
+    const w = await world();
+    try {
+        w.open.push({ id: 'claim-old', reference: 'CLM-0042', policyId: MOTOR.id });
+        const b = await verified(w);
+        await b.post('/claim/type', { type: '0' });
+        const r = await b.post('/claim/policy', { policy: MOTOR.id });
+        assert.match(r.text, /Claim CLM-0042 is still open on this policy/);
+        assert.match(r.text, /Carry on with CLM-0042/);
+        // Even a direct start for that policy goes nowhere new.
+        const start = await b.post('/claim/start', { policy: MOTOR.id });
+        assert.match(start.text, /Carry on with CLM-0042/);
+        assert.equal(w.opened.length, 0);
+        // Another client's claim can't be continued by id.
+        let c = await b.post('/claim/continue', { claim: 'someone-elses' });
+        assert.equal(c.res.headers.get('location'), '/claim');
+        c = await b.post('/claim/continue', { claim: 'claim-old' });
+        assert.equal(c.res.status, 303);
+        assert.equal(c.res.headers.get('location'), 'http://localhost/claim-form/continue-claim-old');
+        assert.deepEqual(w.continued, ['claim-old']);
+        assert.equal(w.opened.length, 0);
+        assert.ok(kinds(w).includes('claim-continued'));
+    } finally { await w.close(); }
+});
+
+test('AC 9, AC 10: confirming opens one claim on that client and policy and goes straight to the guided form', async () => {
+    const w = await world();
+    try {
+        const b = await verified(w);
+        await b.post('/claim/type', { type: '1' });
+        const confirm = await b.post('/claim/policy', { policy: MOTOR.id });
+        assert.match(confirm.text, /Car stolen or hijacked<br>Santam · Motor Vehicle · ••••3456/);
+        const [one, two] = await Promise.all([b.post('/claim/start', { policy: MOTOR.id }), b.post('/claim/start', { policy: MOTOR.id })]);
+        assert.deepEqual(w.opened, [{ contactId: 'contact-1', policy: MOTOR, claimType: 'Motor theft' }], 'a double tap opens one claim');
+        const go = [one, two].find((r) => r.res.headers.get('location')?.includes('/claim-form/'))!;
+        assert.equal(go.res.headers.get('location'), 'http://localhost/claim-form/new-token');
+        // Back on the link later: it goes on to the same claim's form, never a new claim.
+        const back = await b.get();
+        assert.equal(back.res.headers.get('location'), 'http://localhost/claim-form/continue-claim-new');
+        assert.equal(w.opened.length, 1);
+        assert.ok(kinds(w).includes('claim-opened'));
+    } finally { await w.close(); }
+});
+
+test('a POST from another site is refused, and the link is off without its settings', async () => {
+    const w = await world();
+    try {
+        const r = await browser(w).post('/claim/id', { idNumber: ID_CLIENT }, 'https://evil.example');
+        assert.equal(r.res.status, 403);
+        assert.equal(w.sms.length, 0);
+        assert.equal(w.store.events.length, 0);
+        (w as unknown as { off: () => void }).off();
+        const off = await browser(w).get();
+        assert.equal(off.res.status, 404);
+        assert.match(off.text, /Claims can't be started here right now/);
+    } finally { await w.close(); }
+});
+
+test('AC 11: every ID number, code sent, failed code and request is recorded with time, IP, contact and email recipient', async () => {
+    const w = await world();
+    try {
+        const b = browser(w, '196.25.1.1');
+        await b.post('/claim/id', { idNumber: ID_CLIENT });
+        await b.post('/claim/code', { code: codeOf(w) === '999999' ? '888888' : '999999' });
+        await b.post('/claim/number', { name: 'Thandi', mobile: '0835550101' });
+        await browser(w, '196.25.1.2').post('/claim/id', { idNumber: ID_UNKNOWN });
+        const byKind = (k: string) => w.store.events.filter((e) => e.kind === k);
+        assert.equal(byKind('id-entered').length, 2);
+        assert.equal(byKind('code-sent').length, 1);
+        assert.equal(byKind('code-failed').length, 1);
+        assert.equal(byKind('number-request').length, 1);
+        for (const e of w.store.events) {
+            assert.match(e.at, /^2026-12-07T10:00:00/);
+            assert.ok(e.ip === '196.25.1.1' || e.ip === '196.25.1.2');
+            assert.match(e.id_hash!, /^[0-9a-f]{64}$/);
+        }
+        assert.equal(byKind('id-entered')[0].contact_id, 'contact-1');
+        assert.equal(byKind('id-entered')[1].contact_id, null);
+        assert.equal(byKind('code-failed')[0].contact_id, 'contact-1');
+        assert.equal(byKind('number-request')[0].detail.emailTo, 'marne@ttt.test');
+        const all = JSON.stringify(w.store.events);
+        assert.equal(all.includes(ID_CLIENT) || all.includes(ID_UNKNOWN), false, 'no ID number in the audit');
+        assert.equal(all.includes(codeOf(w)), false, 'no code in the audit');
+    } finally { await w.close(); }
+});

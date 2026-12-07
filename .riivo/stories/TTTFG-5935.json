@@ -114,9 +114,10 @@
       "task": "Add an end-to-end test of the link on a listen(0) app with a fake CRM and in-memory stores, covering ACs 1 to 8, 10 and 11, and write docs/claim-link-otp.md (what the client sees, the switches and settings, the after-merge steps)",
       "owner": "agent",
       "reason": "tests and docs in this repo",
-      "done": false,
+      "done": true,
       "area": "build",
-      "jira": "TTTFG-5936"
+      "jira": "TTTFG-5936",
+      "verified_by": "agent"
     },
     {
       "task": "Add BULKSMS_USERNAME and BULKSMS_PASSWORD (the CRM's BulkSMS account, riivo_BulkSMS_*) to Tina's local .env",
