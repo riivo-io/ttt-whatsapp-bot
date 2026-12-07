@@ -66,8 +66,9 @@
       "task": "Send the code by SMS through BulkSMS's API (BULKSMS_USERNAME / BULKSMS_PASSWORD), plain text with only the code, the 10-minute expiry and that TTT will never ask for it, no link; a failed send is logged and the page says the same",
       "owner": "agent",
       "reason": "code in this repo",
-      "done": false,
-      "area": "build"
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
     },
     {
       "task": "Serve the public link at /claim behind CLAIMS_CLAIM_LINK=on: ID page, code page (ending in •••887, Send a new code, This isn't my number), no-code page with the name-and-number form, thank-you and session-ended pages; httpOnly Secure SameSite=Strict session cookie, Origin check on every POST, private headers and CSP as the claim form, client IP taken as the signing route does",
