@@ -231,20 +231,24 @@
       }
     ]
   },
+  "handover": {
+    "at": "2026-12-07T12:26:18Z",
+    "evidence": "tests"
+  },
   "acks": {
     "verify": {
-      "at": "2026-12-07T12:18:08Z",
+      "at": "2026-12-07T12:26:18Z",
       "how": "tests",
       "result": "pass"
     },
     "review": {
-      "at": "2026-12-07T12:18:12Z",
+      "at": "2026-12-07T12:26:18Z",
       "tool": "code-review",
       "findings": 9,
       "open": 1
     },
     "claude_md": {
-      "at": "2026-12-07T12:18:12Z",
+      "at": "2026-12-07T12:26:18Z",
       "updated": false
     }
   },
@@ -406,7 +410,7 @@
       {
         "n": 10,
         "text": "From there the client answers, uploads and signs on the same guided form as a Tina claim, and the claim reaches the broker's My Day as a claim pack in the same way.",
-        "status": "claimed",
+        "status": "verified",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:23:29Z",
@@ -415,10 +419,10 @@
         },
         "checked": {
           "by": "ac-checker",
-          "at": "2026-12-07T12:23:19Z",
-          "met": false,
-          "head": "ef2000e575ea28d988c4e96ab1713c9a7e528e6d",
-          "detail": "The code puts the link claim's follow-on on the client's conversation as openedFollowOn does and lets handleClaimsFormDone find it, but no test covers openClaimFromLink, pointConversationAt or claimLinkContact; the only AC 10 test fakes openClaim and checks just the redirect to /claim-form/, so Submit reaching the claim pack and My Day is unproven."
+          "at": "2026-12-07T12:26:18Z",
+          "met": true,
+          "head": "71fbf919034c1db437d888dbaae869da7cd02c21",
+          "detail": "openClaimFromLink/continueClaimFromLink call linkClaimFollowOn (src/domain/claimsDemoHost.ts), which runs the same followOnTurn start with guidedForm as openedFollowOn and saves it on the client's conversation, so the page sends the client to Tina's own /claim-form link (answer, upload, sign on the form) and Submit goes through handleClaimsFormDone (with the new claimLinkContact fallback) into the unchanged claimsFormDone and on to the pack; proven in test/unit/claimsDemoHost.test.ts (four TTTFG"
         }
       },
       {
@@ -450,6 +454,6 @@
         "at": "2026-12-07T12:12:37Z"
       }
     ],
-    "updated_at": "2026-12-07T12:23:29Z"
+    "updated_at": "2026-12-07T12:26:18Z"
   }
 }
