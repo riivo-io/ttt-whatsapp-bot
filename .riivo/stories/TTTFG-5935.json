@@ -161,6 +161,47 @@
       "done": false,
       "area": "approval",
       "jira": "TTTFG-5937"
+    },
+    {
+      "task": "Fix: AC 4: three wrong codes end the session even across Send a new code (don't reset the count), reserve each attempt atomically before comparing so parallel guesses can't exceed 3, and check the per-ID wrong-code limit before comparing",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": false,
+      "area": "build",
+      "fix": true
+    },
+    {
+      "task": "Fix: AC 4: a refused or failed SMS says so on the page, is recorded as code-send-failed (still counted towards the limits) and leaves the earlier code working; /claim/id shows a try-later page, not the code page, when no code can be sent",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": false,
+      "area": "build",
+      "fix": true
+    },
+    {
+      "task": "Fix: AC 10: a claim-link claim's Submit reaches the claim pack: its follow-on takes over the conversation on the client's number as a new WhatsApp claim's does (keeping a chat report in progress), /claim/continue points the conversation at the continued claim, and a failure after the claim is created doesn't strand it",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: AC 11: record every ID number entered, including one with a wrong check digit and one blocked by the per-IP limit",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": false,
+      "area": "build",
+      "fix": true
+    },
+    {
+      "task": "Fix: Review nits: let the claim form's font load under the claim link's CSP, and accept a POST whose Origin is the host the page was served on (a custom domain)",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": false,
+      "area": "build",
+      "fix": true
     }
   ],
   "approval": {
@@ -186,110 +227,196 @@
       {
         "n": 1,
         "text": "The shareable link is the same for every client. Its first page asks only for an SA ID number and shows no client or claim data.",
-        "status": "claimed",
+        "status": "verified",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:05:27Z",
           "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": true,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "Every client uses the one /claim route, and with no session idPage (src/shareclaim/page.ts) asks only for an ID number and shows no client or claim data; tested in test/unit/shareClaim.test.ts."
         }
       },
       {
         "n": 2,
         "text": "When the ID number matches a CRM contact with a mobile number, the next page says: \"We're sending a one-time code to your mobile number ending in •••887. If this number is wrong, tap **This isn't my number** and your broker will contact you.\" Only the last 3 digits are shown. The client's name, email address and the rest of the number are never shown. The code goes only to that mobile number.",
-        "status": "claimed",
+        "status": "verified",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:05:27Z",
           "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": true,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "codePage shows the exact sentence with only lastThree(phone), never the name or email, and sendSms goes only to the contact's own mobile (s.phone); tested in AC 2's test, though a non-SA mobile or two contacts with one ID number are treated as having no code to send."
         }
       },
       {
         "n": 3,
         "text": "When the ID number matches no contact, or a contact with no mobile number, no code is sent. Both cases show the same message: \"We can't send you a code. Leave your name and mobile number and someone from TTT will contact you.\" The page has the same name-and-number form as AC 5.",
-        "status": "claimed",
+        "status": "verified",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:05:27Z",
           "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": true,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "No match and a match with no mobile both set status no-code, send no SMS and show noCodePage with the exact sentence and the same numberForm used by AC 5; tested."
         }
       },
       {
         "n": 4,
         "text": "A code is 6 digits, works only once and is valid for 10 minutes. Three wrong codes or an expired code end the session, and no claim exists. No more than 3 codes are sent for one ID number in one hour. A new code can be sent only 60 seconds after the last one. One IP address can enter no more than 10 ID numbers in one hour. The code message holds only the code, says that it expires in 10 minutes and that TTT will never ask for it, and has no link.",
-        "status": "claimed",
+        "status": "failed",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:05:27Z",
           "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": false,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "sendCode resets failed_attempts to 0 on every new code, so with Send a new code a session survives a third, fourth and fifth wrong code (it ends only at 6 per ID number per hour); the code length, single use, 10 minutes, the 3-an-hour, 60-second and 10-ID-per-IP limits and the SMS text are as written."
         }
       },
       {
         "n": 5,
         "text": "The code page offers **Send a new code**, within the AC 4 limits, and **This isn't my number**. **This isn't my number** asks for the client's name and current mobile number, then shows the same thank-you message in every case: \"Thanks. Your broker will contact you on this number.\" No code is sent to the new number. The contact's mobile number on the CRM stays unchanged, and no claim is created.",
-        "status": "claimed",
+        "status": "verified",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:05:27Z",
           "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": true,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "The code page offers Send a new code (within codeAllowance) and This isn't my number, whose name-and-number form leads to THANKS in every case, with no SMS to the new number, no CRM write and no claim; tested."
         }
       },
       {
         "n": 6,
         "text": "A name-and-number request (AC 3 or AC 5) sends one email. It goes to the broker who owns the matched client, using the same owner rule as a WhatsApp claim. When no client matched, or the client has no owner, it goes to the Insurance and Advice team. The email gives the name and mobile number the person entered, the masked number on the CRM where there is one, and a link to the contact when there is one. It tells the broker to contact the person on the number they gave, confirm who they are, and only then update the mobile number on the CRM. The email never contains the ID number. At most one such email is sent for one ID number in 24 hours.",
-        "status": "claimed",
+        "status": "verified",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:05:27Z",
           "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": true,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "claimLinkNotify sends one email to the owner of the client's latest active policy under claimOwner (else CLAIMS_IA_TEAM_EMAIL), with the name and mobile entered, the masked CRM number, the contact link and the call-confirm-then-update steps, never the ID number, and emailAllowed caps it at one per ID number per 24 hours."
         }
       },
       {
         "n": 7,
         "text": "After the code is verified, the client picks a claim type. The form then lists only that client's active policies that fit the claim type, each shown by insurer, cover type and the last 4 characters of the policy number. A client with no fitting policy sees a message to contact TTT, and no claim is created.",
-        "status": "claimed",
+        "status": "verified",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:05:27Z",
           "task": 6
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": true,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "After verification typePage is shown, then policiesFor filters the client's active policies, each labelled insurer · product · last 4 characters by policyLabel, and noPolicyPage (contact TTT) creates nothing when none fit; tested."
         }
       },
       {
         "n": 8,
         "text": "When the chosen policy already has an open claim, the form offers to continue that claim, and no second claim is created.",
-        "status": "claimed",
+        "status": "verified",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:05:27Z",
           "task": 7
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": true,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "POST /claim/policy and /claim/start check openClaims for the chosen policy and show openClaimPage, whose continue link gives a guided-form link for that claim without opening a second one; tested."
         }
       },
       {
         "n": 9,
         "text": "When the client confirms the claim type and policy, a claim is created on that client and policy with status FNOL logged, channel Claim link, and the same owner rule as a WhatsApp claim.",
-        "status": "open"
+        "status": "verified",
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": true,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "/claim/start calls openLinkClaim (the synced copy from 409c99f) through openClaimFromLink, which creates the claim on the contact and policy with FNOL logged, channel 'Claim link' (463630002) and claimOwner(policyOwner, insuranceTeam), the same rule as ownerFor."
+        }
       },
       {
         "n": 10,
         "text": "From there the client answers, uploads and signs on the same guided form as a Tina claim, and the claim reaches the broker's My Day as a claim pack in the same way.",
-        "status": "claimed",
+        "status": "failed",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:05:27Z",
           "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": false,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "openClaimFromLink skips saving the guided form's follow-on when the client's number had a claim conversation in the last 14 days, so that claim's Submit takes the 'stale' path in claimsFormDone and reaches the broker as a Follow-up, not a claim pack, and no test runs the real Submit-to-pack path."
         }
       },
       {
         "n": 11,
         "text": "Each ID number entered, each code sent, each failed attempt and each name-and-number request is recorded with its time, the IP address, the matched contact (if any) and, for a request, who the email went to.",
-        "status": "claimed",
+        "status": "failed",
         "claimed": {
           "by": "agent",
           "at": "2026-12-07T12:05:27Z",
           "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T12:12:36Z",
+          "met": false,
+          "head": "18979d5d4ad3fab778138195b50dbc96f8e0bdd9",
+          "detail": "ID numbers blocked by the per-IP limit (429) and ID numbers with a wrong check digit return before any event is written, so not every ID number entered is recorded, though accepted ID numbers, codes sent, wrong codes and requests (with emailTo) are recorded with time, IP and contact."
         }
       }
     ],
-    "drift": [],
-    "updated_at": "2026-12-07T12:05:27Z"
+    "drift": [
+      {
+        "id": "D1",
+        "kind": "approach",
+        "target": "src/routes/shareClaim.route.ts, src/shareclaim/otp.ts",
+        "fingerprint": "approach:src/routes/shareclaim.route.ts, src/shareclaim/otp.ts",
+        "detail": "A limit no criterion asks for: an ID number allows 6 wrong codes per hour across all sessions, after which every session for it ends.",
+        "at": "2026-12-07T12:12:37Z"
+      }
+    ],
+    "updated_at": "2026-12-07T12:12:37Z"
   }
 }

@@ -85,7 +85,7 @@ import { claimsCrmUrl, claimsLiveMode, claimsLiveOn, claimsSite } from '../utils
 import { claimOwner, openLinkClaim } from '../departments/insurance/claim';
 import { followOnTurn } from '../departments/insurance/followon';
 import type { ClaimType, Policy } from '../departments/insurance/walkthrough';
-import { claimsConversation } from '../domain/claimsHost';
+import { ABANDONED_AFTER_MS, claimsConversation } from '../domain/claimsHost';
 import { normaliseMobile } from '../shareclaim/otp';
 import { claimLinkMode } from '../shareclaim/switch';
 
@@ -724,23 +724,16 @@ export function claimLinkCrm() {
             return email ? { email, firstName: owner.name } : null;
         },
         contactUrl: (contactId: string) => `${claimsCrmUrl()}/main.aspx?pagetype=entityrecord&etn=contact&id=${contactId}`,
-        /** AC 8: a fresh guided-form link for the client's open claim. */
-        async continueClaim(input: { claimId: string; contactId: string; phone: string }): Promise<{ url: string }> {
-            const found = guidedLinksFromEnv();
-            if (!found) throw new Error('the guided form is not set up');
-            return createGuidedLink(withBrokerLink(found), { claimId: input.claimId, phone: input.phone, contactId: input.contactId, phoneNumberId: null });
-        },
+        continueClaim: continueClaimFromLink,
         openClaim: openClaimFromLink,
     };
 }
 
 /**
- * AC 9, AC 10: opens the claim (the claims package's openLinkClaim: FNOL logged, channel Claim link, the WhatsApp owner
- * rule) and starts its follow-on with the guided form, as a WhatsApp claim's does, so the form's Submit carries on to the
- * signature, the claim pack and My Day the same way. Nothing goes to the client on WhatsApp here: they are on the page,
- * and it takes them to the form. The conversation is kept on their mobile number unless one is in progress there.
+ * The claim link's channels: Tina's own, with nothing sent to the client on WhatsApp (they are on the page, and it takes
+ * them to the form) and the guided-form link the turn makes kept for the page.
  */
-async function openClaimFromLink(input: { contactId: string; phone: string; policy: Policy; claimType: ClaimType }): Promise<{ claimId: string; reference: string; url: string }> {
+function quietLinkChannels(): { ch: DemoChannels; url: () => string | undefined } {
     const base = channels(newCrmStats(), newDemoLog());
     if (!base.guidedLink) throw new Error('the guided form is not set up');
     let url: string | undefined;
@@ -749,20 +742,69 @@ async function openClaimFromLink(input: { contactId: string; phone: string; poli
         ...base, sendText: quiet, sendDocument: quiet, ...(base.sendTemplate ? { sendTemplate: quiet } : {}),
         guidedLink: async (i) => { const r = await base.guidedLink!(i); url = r.url; return r; },
     };
+    return { ch, url: () => url };
+}
+
+/**
+ * AC 10: the claim's follow-on goes on the conversation of the client's number, so the form's Submit carries on to the
+ * signature, the claim pack and My Day as a Tina claim's does. As when a client opens a new claim on WhatsApp, it takes
+ * the place of an earlier claim's follow-on; a claim report the client is in the middle of on WhatsApp (untouched for
+ * less than ABANDONED_AFTER_MS) is kept, with its request.
+ */
+async function pointConversationAt(phone: string, contactId: string, requestId: string, followOn: unknown, now: Date): Promise<void> {
+    const existing = await supabaseService.getClaimConversation(phone).catch(() => null);
+    const sameClient = !!existing && existing.contact_id === contactId;
+    const reporting = sameClient && !!existing!.walkthrough && now.getTime() - Date.parse(existing!.updated_at) <= ABANDONED_AFTER_MS;
+    const resume = { followOn, pending: null } as unknown as ClaimConversationRow['resume'];
+    await supabaseService.saveClaimConversation(reporting
+        ? { phone_number: phone, contact_id: contactId, request_id: existing!.request_id, walkthrough: existing!.walkthrough, resume, held: existing!.held ?? [], last_sent: existing!.last_sent ?? null }
+        : { phone_number: phone, contact_id: contactId, request_id: requestId || (sameClient ? existing!.request_id : ''), walkthrough: null, resume, held: [], last_sent: null });
+}
+
+/**
+ * AC 9, AC 10: opens the claim (the claims package's openLinkClaim: FNOL logged, channel Claim link, the WhatsApp owner
+ * rule) and starts its follow-on with the guided form, as a WhatsApp claim's does. Once the claim exists, a step after it
+ * that fails is logged and the client still gets the form: the claim is never left without its follow-on on purpose,
+ * and continueClaimFromLink rebuilds it if saving it failed.
+ */
+async function openClaimFromLink(input: { contactId: string; phone: string; policy: Policy; claimType: ClaimType }): Promise<{ claimId: string; reference: string; url: string }> {
+    const { ch, url } = quietLinkChannels();
     const now = new Date();
     const { contactId, phone, policy, claimType } = input;
     const requestId = (await openDemoRequest(ch.dv, contactId, phone, `Claim opened on the claim link (${claimType}).`)) ?? '';
     const ports = demoPorts(ch, phone, contactId, () => {});
     const made = await openLinkClaim(ports, { contactId, policy, claimType, at: now.toISOString() });
-    const conversation = claimsConversation(phone, requestId, SIGN_UP_LINK, claimsContactNumber(process.env.CLAIMS_CONTACT_NUMBER));
-    const fo = await followOnTurn(ports, conversation, null, { kind: 'start', claimId: made.id, describedAsTheft: claimType === 'Motor theft' }, now, { guidedForm: true });
-    if (!url) url = (await ch.guidedLink!({ claimId: made.id, phone, contactId })).url;
+    try {
+        const conversation = claimsConversation(phone, requestId, SIGN_UP_LINK, claimsContactNumber(process.env.CLAIMS_CONTACT_NUMBER));
+        const fo = await followOnTurn(ports, conversation, null, { kind: 'start', claimId: made.id, describedAsTheft: claimType === 'Motor theft' }, now, { guidedForm: true });
+        await pointConversationAt(phone, contactId, requestId, fo.state, now);
+    } catch (e) {
+        console.error(`[ClaimLink] claim ${made.reference} is open, but its follow-on wasn't saved: ${(e as Error).message}`);
+    }
+    const link = url() ?? (await ch.guidedLink!({ claimId: made.id, phone, contactId })).url;
+    return { claimId: made.id, reference: made.reference, url: link };
+}
+
+/**
+ * AC 8, AC 10: carries on with the client's open claim: its follow-on is rebuilt from the claim (the package's resume, as
+ * when a client comes back to an unfinished claim on WhatsApp) and put on the conversation, so its Submit reaches the
+ * claim pack too, and the client gets a fresh link to its form.
+ */
+async function continueClaimFromLink(input: { claimId: string; contactId: string; phone: string }): Promise<{ url: string }> {
+    const { ch, url } = quietLinkChannels();
+    const now = new Date();
+    const { claimId, contactId, phone } = input;
     const existing = await supabaseService.getClaimConversation(phone).catch(() => null);
-    const resume = existing?.resume as ResumeState | null | undefined;
-    const busy = !!existing && now.getTime() - Date.parse(existing.updated_at) <= LIVE_IN_PROGRESS_MS && !!(existing.walkthrough || resume?.followOn || resume?.pending);
-    if (busy) console.warn(`[ClaimLink] ${phone} has a claim conversation in progress; claim ${made.reference}'s Submit will reach its broker as a Follow-up`);
-    else await supabaseService.saveClaimConversation({ phone_number: phone, contact_id: contactId, request_id: requestId, walkthrough: null, resume: { followOn: fo.state, pending: null }, held: [], last_sent: null });
-    return { claimId: made.id, reference: made.reference, url };
+    const requestId = existing?.contact_id === contactId ? existing.request_id : '';
+    try {
+        const ports = demoPorts(ch, phone, contactId, () => {});
+        const conversation = claimsConversation(phone, requestId, SIGN_UP_LINK, claimsContactNumber(process.env.CLAIMS_CONTACT_NUMBER));
+        const fo = await followOnTurn(ports, conversation, null, { kind: 'resume', claimId, wamid: `claim-link:${claimId}:${now.toISOString()}` }, now, { guidedForm: true });
+        await pointConversationAt(phone, contactId, requestId, fo.state, now);
+    } catch (e) {
+        console.error(`[ClaimLink] couldn't put claim ${claimId}'s follow-on on the conversation: ${(e as Error).message}`);
+    }
+    return { url: url() ?? (await ch.guidedLink!({ claimId, phone, contactId })).url };
 }
 
 /**
