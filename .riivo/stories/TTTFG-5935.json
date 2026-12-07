@@ -1,0 +1,517 @@
+{
+  "schema_version": 1,
+  "kind": "code",
+  "key": "TTTFG-5935",
+  "tracker": "jira",
+  "title": "Claim through a shareable link: ID number, a one-time code, then the usual form",
+  "base": "main",
+  "kb": "riivo-io/client-ttt",
+  "touches": {
+    "systems": [],
+    "paths": [
+      "src/shareclaim/",
+      "src/routes/shareClaim.route.ts",
+      "src/server.ts",
+      "src/services/claimsDemo.service.ts",
+      "src/services/claimsDemoWiring.ts",
+      "src/departments/insurance/",
+      "supabase/migrations/",
+      "test/unit/",
+      "docs/"
+    ]
+  },
+  "share": {
+    "part": "ttt-whatsapp-bot",
+    "criteria": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      10,
+      11
+    ],
+    "total": 11,
+    "elsewhere": [
+      {
+        "criteria": [
+          9
+        ],
+        "repo": "ttt-preseason-agent"
+      }
+    ]
+  },
+  "plan": [
+    {
+      "task": "Add the claim_link_otp Supabase migration (claim_link_sessions with hashed session token, hashed ID number, contact, masked number, hashed code, expiry, attempts and codes sent; claim_link_events with kind, time, IP, hashed ID, contact and detail; RLS on, no policies) and a Supabase + in-memory store for it",
+      "owner": "agent",
+      "reason": "schema change and code in this repo",
+      "done": true,
+      "area": "build",
+      "jira": "TTTFG-5939",
+      "verified_by": "agent"
+    },
+    {
+      "task": "Build the ID-and-code service: SA ID check (13 digits + Luhn), contact lookup by ttt_idnumber on the claims CRM (exactly one contact, else no match), last-3-digit mask, 6-digit single-use code hashed with CLAIM_LINK_SECRET, 10-minute expiry, 3 wrong or expired ends the session, the AC 4 limits (3 codes per ID per hour, 60 s between codes, 10 ID numbers per IP per hour) and an event row for every step",
+      "owner": "agent",
+      "reason": "code in this repo",
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
+    },
+    {
+      "task": "Send the code by SMS through BulkSMS's API (BULKSMS_USERNAME / BULKSMS_PASSWORD), plain text with only the code, the 10-minute expiry and that TTT will never ask for it, no link; a failed send is logged and the page says the same",
+      "owner": "agent",
+      "reason": "code in this repo",
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
+    },
+    {
+      "task": "Serve the public link at /claim behind CLAIMS_CLAIM_LINK=on: ID page, code page (ending in •••887, Send a new code, This isn't my number), no-code page with the name-and-number form, thank-you and session-ended pages; httpOnly Secure SameSite=Strict session cookie, Origin check on every POST, private headers and CSP as the claim form, client IP taken as the signing route does",
+      "owner": "agent",
+      "reason": "code in this repo",
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
+    },
+    {
+      "task": "Handle a name-and-number request: email the broker found with claimOwner over the client's active policies (most recently started first), else CLAIMS_IA_TEAM_EMAIL, through graphMailService, with the AC 6 content and never the ID number; at most one per ID number in 24 hours; record who it went to",
+      "owner": "agent",
+      "reason": "code in this repo",
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
+    },
+    {
+      "task": "After the code is verified: claim-type pick (CLAIM_CATEGORIES), then the client's active policies that fit (activePolicies + policyFits) shown as insurer, cover type and last 4 of the policy number; no fitting policy shows the contact-TTT message and creates nothing",
+      "owner": "agent",
+      "reason": "code in this repo",
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
+    },
+    {
+      "task": "When the chosen policy already has an open claim (openClaimsForClient by policy id), offer to continue it on its guided form and create no second claim",
+      "owner": "agent",
+      "reason": "code in this repo",
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
+    },
+    {
+      "task": "Re-sync the insurance package once the agent repo exports the claim-link opener, create the claim through it (channel Claim link, the WhatsApp owner rule), mint the guided-form link and send the client to /claim-form/<token>; let the form's Submit carry on to the claim pack and My Day for a claim with no WhatsApp conversation",
+      "owner": "agent",
+      "reason": "code in this repo; the opener itself is the agent repo's share",
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
+    },
+    {
+      "task": "Add an end-to-end test of the link on a listen(0) app with a fake CRM and in-memory stores, covering ACs 1 to 8, 10 and 11, and write docs/claim-link-otp.md (what the client sees, the switches and settings, the after-merge steps)",
+      "owner": "agent",
+      "reason": "tests and docs in this repo",
+      "done": true,
+      "area": "build",
+      "jira": "TTTFG-5936",
+      "verified_by": "agent"
+    },
+    {
+      "task": "Add BULKSMS_USERNAME and BULKSMS_PASSWORD (the CRM's BulkSMS account, riivo_BulkSMS_*) to Tina's local .env",
+      "owner": "developer",
+      "reason": "secrets are the developer's",
+      "done": true,
+      "area": "secret",
+      "verified_by": "check:env-key-present"
+    },
+    {
+      "task": "Add the Claim link option to riivo_claim's Channel choice in DEV (2Tables, ttt-solutions) and tell me its value",
+      "owner": "developer",
+      "reason": "Dataverse schema lives in the ttt-solutions solutions repo, not this one",
+      "done": true,
+      "area": "other",
+      "verified_by": "developer"
+    },
+    {
+      "task": "Add CLAIM_LINK_SECRET (a random value of 32 bytes or more) to Tina's local .env",
+      "owner": "developer",
+      "reason": "secrets are the developer's",
+      "done": true,
+      "area": "secret",
+      "verified_by": "check:env-key-present"
+    },
+    {
+      "task": "Add CLAIMS_IA_TEAM_EMAIL (the Insurance and Advice team's mailbox) to Tina's local .env",
+      "owner": "developer",
+      "reason": "environment settings are the developer's",
+      "done": true,
+      "area": "environment-setting",
+      "verified_by": "developer"
+    },
+    {
+      "task": "Apply the claim_link_otp migration to the Supabase project Tina's DEV uses",
+      "owner": "developer",
+      "reason": "applying to a hosted database is the developer's",
+      "done": true,
+      "area": "deployment",
+      "verified_by": "developer"
+    },
+    {
+      "task": "Walk the link end to end against DEV on your own phone: right number, wrong code x3, This isn't my number, no fitting policy, open claim, new claim through to My Day",
+      "owner": "developer",
+      "reason": "the developer's own test before the PR",
+      "done": true,
+      "area": "approval",
+      "jira": "TTTFG-5937",
+      "verified_by": "developer"
+    },
+    {
+      "task": "Fix: AC 4: three wrong codes end the session even across Send a new code (don't reset the count), reserve each attempt atomically before comparing so parallel guesses can't exceed 3, and check the per-ID wrong-code limit before comparing",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: AC 4: a refused or failed SMS says so on the page, is recorded as code-send-failed (still counted towards the limits) and leaves the earlier code working; /claim/id shows a try-later page, not the code page, when no code can be sent",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: AC 10: a claim-link claim's Submit reaches the claim pack: its follow-on takes over the conversation on the client's number as a new WhatsApp claim's does (keeping a chat report in progress), /claim/continue points the conversation at the continued claim, and a failure after the claim is created doesn't strand it",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: AC 11: record every ID number entered, including one with a wrong check digit and one blocked by the per-IP limit",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Review nits: let the claim form's font load under the claim link's CSP, and accept a POST whose Origin is the host the page was served on (a custom domain)",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: AC 10: prove it with tests: move the link claim's follow-on and conversation takeover into the claims host (linkClaimFollowOn) and test it with the real claims package: Submit carries on to the missing-items step, an earlier WhatsApp claim is taken over, a chat report in progress is kept, and Carry on puts the open claim back",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Developer test: after a failed SMS, Send a new code within 60 s said \"We've just sent you a code\"; the too-soon wording must not claim a code was sent",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Developer test: the claim type and policy choices stack the radio above the text and put a focus ring round it after a tap; put the selector beside the text, drop the ring, and give the cards a premium selected state",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Developer test: on a laptop the claim link pages are small and stretched to the full window height; centre the card on the screen and make the text larger and easier to read",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Developer test: after the code is verified, show the policy number in full on the policy and confirm pages (e.g. Discovery Insure · Motor · DI-LINK-0195), not ••••0195",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    },
+    {
+      "task": "Fix: Code review: the picked choice shows only through CSS :has, so on older phones nothing changes on a tap; show the marker's tick without :has, anchor the 'please pick one' bubble to the card, stop the 560-719px page scrolling by 48px, and fix the policyLabel and header comments",
+      "owner": "agent",
+      "reason": "checkpoint 2 feedback",
+      "done": true,
+      "area": "build",
+      "fix": true,
+      "verified_by": "agent"
+    }
+  ],
+  "approval": {
+    "at": "2026-12-07T11:09:51.365Z",
+    "by": "ad.hiemstra@gmail.com",
+    "plan_hash": "sha256:a3984f89d284a1090e1f8e863b6f5dad07eec2c3dcf0eab68615b7b76cb7f090",
+    "risky": [
+      {
+        "id": "R1",
+        "task": 1,
+        "kind": "migration",
+        "dir": "supabase/migrations",
+        "name": "claim_link_otp"
+      }
+    ]
+  },
+  "handover": {
+    "at": "2026-12-07T13:51:20Z",
+    "evidence": "tests",
+    "accepted_at": "2026-12-07T13:57:16Z"
+  },
+  "acks": {
+    "verify": {
+      "at": "2026-12-07T13:51:20Z",
+      "how": "tests",
+      "result": "pass"
+    },
+    "review": {
+      "at": "2026-12-07T13:51:20Z",
+      "tool": "code-review",
+      "findings": 13,
+      "open": 1
+    },
+    "claude_md": {
+      "at": "2026-12-07T13:51:20Z",
+      "updated": false
+    }
+  },
+  "developer": "ad.hiemstra@gmail.com",
+  "started_at": "2026-12-07T10:41:38Z",
+  "status": "in-review",
+  "pr_url": "https://github.com/riivo-io/ttt-whatsapp-bot/pull/94",
+  "acs": {
+    "source": "jira",
+    "criteria": [
+      {
+        "n": 1,
+        "text": "The shareable link is the same for every client. Its first page asks only for an SA ID number and shows no client or claim data.",
+        "status": "verified",
+        "claimed": {
+          "by": "agent",
+          "at": "2026-12-07T12:05:27Z",
+          "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "One route for everyone, mounted at /claim in src/server.ts; with no session, GET /claim renders idPage (src/shareclaim/page.ts), which has only an ID-number field and no client data; tested in test/unit/shareClaim.test.ts AC 1."
+        }
+      },
+      {
+        "n": 2,
+        "text": "When the ID number matches a CRM contact with a mobile number, the next page says: \"We're sending a one-time code to your mobile number ending in •••887. If this number is wrong, tap **This isn't my number** and your broker will contact you.\" Only the last 3 digits are shown. The client's name, email address and the rest of the number are never shown. The code goes only to that mobile number.",
+        "status": "verified",
+        "claimed": {
+          "by": "agent",
+          "at": "2026-12-07T12:05:27Z",
+          "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "On a match with an SMS-capable mobile, POST /claim/id sends the code to that contact's normalised number only and renders codePage with the exact wording and •••+lastThree, with no name or email; tested in shareClaim.test.ts AC 2."
+        }
+      },
+      {
+        "n": 3,
+        "text": "When the ID number matches no contact, or a contact with no mobile number, no code is sent. Both cases show the same message: \"We can't send you a code. Leave your name and mobile number and someone from TTT will contact you.\" The page has the same name-and-number form as AC 5.",
+        "status": "verified",
+        "claimed": {
+          "by": "agent",
+          "at": "2026-12-07T12:05:27Z",
+          "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "No match, several matches, or a contact without a usable mobile all set status no-code, send nothing, and render noCodePage with the exact message and the shared numberForm used by AC 5; tested in shareClaim.test.ts AC 3."
+        }
+      },
+      {
+        "n": 4,
+        "text": "A code is 6 digits, works only once and is valid for 10 minutes. Three wrong codes or an expired code end the session, and no claim exists. No more than 3 codes are sent for one ID number in one hour. A new code can be sent only 60 seconds after the last one. One IP address can enter no more than 10 ID numbers in one hour. The code message holds only the code, says that it expires in 10 minutes and that TTT will never ask for it, and has no link.",
+        "status": "verified",
+        "claimed": {
+          "by": "agent",
+          "at": "2026-12-07T12:17:40Z",
+          "task": 16,
+          "after_failed_check": true
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "src/shareclaim/otp.ts: 6-digit random code, 10-minute expiry, single use (clearCodes on verify), 3 wrong codes or an expired code end the session, and codeMessage holds only the code, the expiry and the never-ask warning with no link; shareClaim.test.ts and claimLinkOtp.test.ts test the limits of 3 codes per ID per hour, 60 seconds between codes (counted from the audit) and 10 ID entries per IP per hour."
+        }
+      },
+      {
+        "n": 5,
+        "text": "The code page offers **Send a new code**, within the AC 4 limits, and **This isn't my number**. **This isn't my number** asks for the client's name and current mobile number, then shows the same thank-you message in every case: \"Thanks. Your broker will contact you on this number.\" No code is sent to the new number. The contact's mobile number on the CRM stays unchanged, and no claim is created.",
+        "status": "verified",
+        "claimed": {
+          "by": "agent",
+          "at": "2026-12-07T12:05:27Z",
+          "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "codePage offers Send a new code (POST /claim/resend, within the codeAllowance limits) and This isn't my number (GET /claim/number, name and mobile), and POST /claim/number always shows THANKS with no SMS, no CRM write and no claim; tested in shareClaim.test.ts AC 5/AC 6."
+        }
+      },
+      {
+        "n": 6,
+        "text": "A name-and-number request (AC 3 or AC 5) sends one email. It goes to the broker who owns the matched client, using the same owner rule as a WhatsApp claim. When no client matched, or the client has no owner, it goes to the Insurance and Advice team. The email gives the name and mobile number the person entered, the masked number on the CRM where there is one, and a link to the contact when there is one. It tells the broker to contact the person on the number they gave, confirm who they are, and only then update the mobile number on the CRM. The email never contains the ID number. At most one such email is sent for one ID number in 24 hours.",
+        "status": "verified",
+        "claimed": {
+          "by": "agent",
+          "at": "2026-12-07T12:05:27Z",
+          "task": 4
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "claimLinkNotify sends one email to the owner of the client's latest active policy (claimOwner, the WhatsApp rule) or else to the team mailbox, with the given name and number, the masked CRM number, the contact link and the call/confirm/then-update steps; there is no ID number, and emailAllowed caps it at one per ID hash per 24 hours (tests in claimLinkOtp.test.ts and shareClaim.test.ts); the team fallback relies on CLAIMS_IA_TEAM_EMAIL being set."
+        }
+      },
+      {
+        "n": 7,
+        "text": "After the code is verified, the client picks a claim type. The form then lists only that client's active policies that fit the claim type, each shown by insurer, cover type and the policy number. A client with no fitting policy sees a message to contact TTT, and no claim is created.",
+        "status": "verified",
+        "claimed": {
+          "by": "agent",
+          "at": "2026-12-07T13:47:59Z",
+          "task": 25
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "Once verified, typePage then policyPage list policiesFor(activePolicies, type) as insurer, cover and the whole policy number, and with no fitting policy noPolicyPage asks the client to contact TTT and creates no claim; tested in shareClaim.test.ts AC 7."
+        }
+      },
+      {
+        "n": 8,
+        "text": "When the chosen policy already has an open claim, the form offers to continue that claim, and no second claim is created.",
+        "status": "verified",
+        "claimed": {
+          "by": "agent",
+          "at": "2026-12-07T12:05:27Z",
+          "task": 7
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "POST /claim/policy, and again /claim/start, find an open claim on the chosen policy and render openClaimPage, which continues it through continueClaimFromLink without opening a new one; tested in shareClaim.test.ts AC 8 and claimsDemoHost.test.ts Carry on."
+        }
+      },
+      {
+        "n": 9,
+        "text": "When the client confirms the claim type and policy, a claim is created on that client and policy with status FNOL logged, channel Claim link, and the same owner rule as a WhatsApp claim.",
+        "status": "verified",
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "/claim/start calls openClaimFromLink, which calls the synced openLinkClaim (src/departments/insurance/claim.ts): createClaim with the client's contactId and policyId, status FNOL logged, channel Claim link (mapped to 463630002 in dataverse.ts), and owner claimOwner(policyOwner, insuranceTeam), the same rule as ownerFor; the channel and owner are judged from the code, as this repo's tests check only the status."
+        }
+      },
+      {
+        "n": 10,
+        "text": "From there the client answers, uploads and signs on the same guided form as a Tina claim, and the claim reaches the broker's My Day as a claim pack in the same way.",
+        "status": "verified",
+        "claimed": {
+          "by": "agent",
+          "at": "2026-12-07T12:23:29Z",
+          "task": 21,
+          "after_failed_check": true
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "linkClaimFollowOn (src/domain/claimsDemoHost.ts) starts the guided-form follow-on on the client's conversation, and handleClaimsFormDone falls back to claimLinkContact, so Submit goes through claimsFormDone to signing and the claim pack; claimsDemoHost.test.ts tests this with the real package."
+        }
+      },
+      {
+        "n": 11,
+        "text": "Each ID number entered, each code sent, each failed attempt and each name-and-number request is recorded with its time, the IP address, the matched contact (if any) and, for a request, who the email went to.",
+        "status": "verified",
+        "claimed": {
+          "by": "agent",
+          "at": "2026-12-07T12:17:40Z",
+          "task": 19,
+          "after_failed_check": true
+        },
+        "checked": {
+          "by": "ac-checker",
+          "at": "2026-12-07T13:51:04Z",
+          "met": true,
+          "head": "888729684c82fb73fec8e6da6f46509381587ba3",
+          "detail": "claim_link_events (migration 20261207120000_claim_link_otp.sql) records id-entered (invalid and IP-blocked entries too), code-sent, code-send-failed, code-failed and number-request, each with time, IP and contact_id, and emailTo for a request; tested in shareClaim.test.ts AC 11."
+        }
+      }
+    ],
+    "drift": [
+      {
+        "id": "D1",
+        "kind": "approach",
+        "target": "src/routes/shareClaim.route.ts, src/shareclaim/otp.ts",
+        "fingerprint": "approach:src/routes/shareclaim.route.ts, src/shareclaim/otp.ts",
+        "detail": "A limit no criterion asks for: an ID number allows 6 wrong codes per hour across all sessions, after which every session for it ends.",
+        "at": "2026-12-07T12:12:37Z",
+        "dismissed": {
+          "reason": "Keep it: stops someone guessing codes across several sessions.",
+          "by": "ad.hiemstra@gmail.com",
+          "at": "2026-12-07T14:02:58Z"
+        }
+      }
+    ],
+    "updated_at": "2026-12-07T14:02:58Z"
+  }
+}

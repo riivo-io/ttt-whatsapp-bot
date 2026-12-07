@@ -7,12 +7,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     batchQuietMs, BUSY, claimsDemoBatchCheck, claimsDemoReminder, claimsDemoTurn, claimsFormDone, demoContactFor, demoPhones, describedAsTheft, FILE_KEPT, helloText, parseDemoNumbers,
-    filesQuietMs, optionalQuietMs, reminderDays, VOICE_PROBLEM, voiceHint, type ClaimsDemoDeps, type DemoConversation, type VoiceHeard,
+    filesQuietMs, linkClaimFollowOn, optionalQuietMs, reminderDays, VOICE_PROBLEM, voiceHint, type ClaimsDemoDeps, type DemoConversation, type VoiceHeard,
 } from '../../src/domain/claimsDemoHost';
 import { claimsContactNumber } from '../../src/domain/claimsHost';
 import { SPOKEN_HELP } from '../../src/departments/insurance/walkthrough';
 
-import type { AgentActionRow, ClaimRow } from '../../src/departments/insurance/claim';
+import { openLinkClaim, type AgentActionRow, type ClaimRow } from '../../src/departments/insurance/claim';
 import type { ClaimAnswers, QuestionItem } from '../../src/departments/insurance/contracts';
 import type { ClientFile, FollowOnClaim, StoredClaimForm } from '../../src/departments/insurance/followon';
 import { remindersOff, REMINDERS_STOPPED } from '../../src/departments/insurance/optout';
@@ -910,6 +910,76 @@ test('the user (18 Nov 2026): the missing-items form sent after the conversation
     assert.match(w.since().join('\n'), /Tap \*Add missing items\*/);
     assert.ok(!w.actions.some((a) => /no signing link went out/.test(a.detail)), 'not the stale Follow-up');
     assert.equal(w.store.get(PHONE)?.resume.followOn?.claimId, claim.id);
+});
+
+// ---- TTTFG-5935 AC 10: a claim opened on the shareable claim link ----
+
+/** What the link does on Start my claim: openLinkClaim, then the follow-on on the client's conversation. */
+async function linkClaim(w: ReturnType<typeof world>, at: Date) {
+    const made = await openLinkClaim(w.deps.ports('', () => {}), { contactId: CONTACT, policy: POLICY, claimType: 'Motor accident', at: at.toISOString() });
+    await linkClaimFollowOn(w.deps, PHONE, CONTACT, 'req-link', { kind: 'start', claimId: made.id, describedAsTheft: false }, at);
+    return made;
+}
+
+test('TTTFG-5935 AC 10: a link claim goes on the guided form, and its Submit carries on as a Tina claim\'s does', async () => {
+    const w = guidedWorld();
+    const made = await linkClaim(w, DAY1);
+    const c = w.store.get(PHONE)!;
+    assert.equal(c.resume.followOn?.claimId, made.id);
+    assert.equal(c.resume.followOn?.phase, 'form');
+    assert.equal(c.requestId, 'req-link');
+    assert.equal(w.rows[0].status, 'FNOL logged');
+    // The form's answers, then Submit: the same path as a WhatsApp claim's form (TTTFG-5562 AC 6 above).
+    const claim = w.rows[0];
+    claim.answers = { driverName: { value: 'Adriaan', status: 'answered', at: DAY1.toISOString(), source: 'form' } };
+    w.since();
+    assert.equal(await claimsFormDone(w.deps, PHONE, made.id, tick(DAY1, 5)), 'carried-on');
+    assert.ok(!w.actions.some((a) => /no signing link went out/.test(a.detail)), 'not the stale Follow-up');
+    assert.match(w.since().join('\n'), /Tap \*Add missing items\*/);
+    assert.equal(w.store.get(PHONE)?.resume.followOn?.claimId, made.id);
+});
+
+test('TTTFG-5935 AC 10: a link claim takes over from an earlier WhatsApp claim, as a new WhatsApp claim does', async () => {
+    const w = guidedWorld();
+    const t = await openClaim(w);
+    const first = w.rows[0].id;
+    const made = await linkClaim(w, tick(t, 10));
+    assert.notEqual(made.id, first);
+    assert.equal(w.store.get(PHONE)?.resume.followOn?.claimId, made.id);
+    assert.equal(await claimsFormDone(w.deps, PHONE, made.id, tick(t, 20)), 'carried-on');
+    // The earlier claim's form, submitted later, reaches its broker as on WhatsApp when a newer claim has the conversation.
+    assert.equal(await claimsFormDone(w.deps, PHONE, first, tick(t, 30)), 'stale');
+});
+
+test('TTTFG-5935 AC 10: a claim report in progress on WhatsApp is kept when a link claim opens', async () => {
+    const w = guidedWorld();
+    const walk = { contactId: CONTACT, firstName: 'Adriaan', policies: [], step: 'describe', facts: {} } as unknown as WalkthroughState;
+    w.store.set(PHONE, { contactId: CONTACT, requestId: 'req-chat', walk, resume: { followOn: null, pending: null }, held: [], said: ['my geyser burst'], lastSent: 'What happened?', updatedAt: DAY1.toISOString() });
+    const made = await linkClaim(w, tick(DAY1, 60));
+    const c = w.store.get(PHONE)!;
+    assert.deepEqual(c.walk, walk);
+    assert.equal(c.requestId, 'req-chat');
+    assert.equal(c.lastSent, 'What happened?');
+    assert.equal(c.resume.followOn?.claimId, made.id);
+    // Abandoned (over 72 hours): the link claim's conversation replaces it.
+    const w2 = guidedWorld();
+    w2.store.set(PHONE, { contactId: CONTACT, requestId: 'req-chat', walk, resume: { followOn: null, pending: null }, held: [], lastSent: null, updatedAt: DAY1.toISOString() });
+    await linkClaim(w2, tick(DAY1, 73 * 60));
+    assert.equal(w2.store.get(PHONE)?.walk, null);
+    assert.equal(w2.store.get(PHONE)?.requestId, 'req-link');
+});
+
+test('TTTFG-5935 AC 8, AC 10: Carry on puts the open claim back on the conversation, so its Submit carries on too', async () => {
+    const w = guidedWorld();
+    const made = await linkClaim(w, DAY1);
+    // Something else took the conversation since.
+    w.store.get(PHONE)!.resume = { followOn: null, pending: null };
+    await linkClaimFollowOn(w.deps, PHONE, CONTACT, '', { kind: 'resume', claimId: made.id }, tick(DAY1, 60));
+    const c = w.store.get(PHONE)!;
+    assert.equal(c.resume.followOn?.claimId, made.id);
+    assert.equal(c.requestId, 'req-link', 'the conversation\'s request is kept');
+    assert.equal(w.rows.length, 1, 'no second claim');
+    assert.equal(await claimsFormDone(w.deps, PHONE, made.id, tick(DAY1, 70)), 'carried-on');
 });
 
 // ---- TTTFG-5299: roadside help on the demo numbers ----

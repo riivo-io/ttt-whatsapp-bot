@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/outstanding.ts (commit 5cfeb78). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/outstanding.ts (commit 409c99f). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // The user (30 Nov 2026): on the pack step in My Day the broker sees what is still outstanding from the client, a list under
 // Accept pack and Reject pack. They take off what isn't needed, add what is, and press Confirm. From then on Tina follows up

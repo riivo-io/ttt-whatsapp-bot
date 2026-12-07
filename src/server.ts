@@ -12,6 +12,8 @@ import signingRoute from './routes/signing.route';
 import { claimFormRouter } from './routes/claimForm.route';
 import { claimFormDeps } from './services/claimsDemo.service';
 import claimSignedRoute from './routes/claimSigned.route';
+import { claimLinkRouter } from './routes/shareClaim.route';
+import { claimLinkDeps } from './services/claimLink.service';
 console.log('[boot] server.ts: all imports resolved');
 
 dotenv.config();
@@ -32,6 +34,9 @@ app.use('/sign', signingRoute);
 app.use('/webhook/claim-signed', claimSignedRoute);
 // TTTFG-5562: the guided claim form (its own body limits).
 app.use('/claim-form', claimFormRouter(claimFormDeps));
+// TTTFG-5935: the shareable claim link (ID number, SMS code, claim type, policy, then the guided form). Its own small
+// form bodies; off until CLAIMS_CLAIM_LINK is set. Express mounts on path segments, so /claim-form isn't matched here.
+app.use('/claim', claimLinkRouter(claimLinkDeps));
 
 app.use(express.json());
 

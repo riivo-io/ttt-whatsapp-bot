@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/signing-dataverse.ts (commit 5cfeb78). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/signing-dataverse.ts (commit 409c99f). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5196: the signing step's and the callback's ports (signing.ts) against Dataverse, in the style of
 // fill-dataverse.ts. The host passes its Dataverse call (`Dv`) and where claim files go; it adds the signing page
@@ -24,7 +24,8 @@ export const CLAIM_FORM_SIGNED = 'Claim form (signed)';
 
 const OPT = 463630000;
 /** riivo_claim.riivo_channel (TTTFG-4885 CHANNEL). */
-const CHANNELS: readonly SignChannel[] = ['email', 'whatsapp'];
+// TTTFG-5935: a claim opened on the claim link (463630002) carries on as a Tina claim does: WhatsApp.
+const CHANNELS: readonly SignChannel[] = ['email', 'whatsapp', 'whatsapp'];
 const SIGNATURE_STATUSES: readonly SignatureStatus[] = ['Not sent', 'Link sent', 'Signed'];
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const guid = (id: string) => {

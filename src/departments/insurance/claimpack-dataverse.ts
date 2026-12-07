@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/claimpack-dataverse.ts (commit 5cfeb78). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/claimpack-dataverse.ts (commit 409c99f). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5200: the claim pack's ports (claimpack.ts ClaimPackPorts) against Dataverse, in the style of
 // signing-dataverse.ts: the host passes its Dataverse call (`Dv`) and the claim folder, so this file runs unchanged in
@@ -29,7 +29,8 @@ const STATUS = { Open: 463630000, Queued: 463630001, Approved: 463630002, 'Sent 
 const DEPARTMENT_INSURANCE = 463630002;
 const URGENT = 463630000;
 const CHANNEL = { email: 463630000, whatsapp: 463630001 } as const;
-const CLAIM_CHANNELS = ['email', 'whatsapp'] as const;
+// TTTFG-5935: a claim opened on the claim link (463630002) carries on as a Tina claim does: WhatsApp.
+const CLAIM_CHANNELS = ['email', 'whatsapp', 'whatsapp'] as const;
 /** riivo_provider.riivo_claimschannel (TTTFG-5204: Shared data model/TTTFG-5204/add_submission_schema.py). */
 export const INSURER_CHANNELS: Record<number, 'Portal' | 'Email'> = { 463630000: 'Portal', 463630001: 'Email' };
 const FORMATTED = '@OData.Community.Display.V1.FormattedValue';

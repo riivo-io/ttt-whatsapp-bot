@@ -555,6 +555,32 @@ export async function claimsFormDone(deps: ClaimsDemoDeps, phone: string, claimI
 }
 
 /**
+ * TTTFG-5935 AC 10: a claim opened (or carried on) on the shareable claim link. Its follow-on starts with the guided form,
+ * as a WhatsApp claim's does, and goes on the conversation of the client's mobile number, so the form's Submit
+ * (claimsFormDone) carries on to the signature, the claim pack and My Day. As when a client opens a new claim on WhatsApp,
+ * it takes the place of an earlier claim's follow-on; a claim report the client is in the middle of on WhatsApp (touched
+ * within ABANDONED_AFTER_MS) and a roadside conversation are kept. The ports' sends are the caller's to keep quiet.
+ */
+export async function linkClaimFollowOn(
+    deps: ClaimsDemoDeps, phone: string, contactId: string, requestId: string,
+    input: { kind: 'start'; claimId: string; describedAsTheft: boolean } | { kind: 'resume'; claimId: string }, now: Date,
+): Promise<void> {
+    const existing = await deps.load(phone);
+    const same = !!existing && existing.contactId === contactId;
+    const request = requestId || (same ? existing!.requestId : '');
+    const ports = deps.ports(request, () => {});
+    const conversation = claimsConversation(phone, request, deps.signUpLink, deps.contactNumber);
+    const turn = input.kind === 'start' ? input : { ...input, wamid: `claim-link:${input.claimId}:${now.toISOString()}` };
+    const r = await followOnTurn(ports, conversation, null, turn, now, { guidedForm: true });
+    const resume: ResumeState = { followOn: r.state, pending: null };
+    const reporting = same && !!existing!.walk && !!existing!.updatedAt && now.getTime() - Date.parse(existing!.updatedAt) <= ABANDONED_AFTER_MS;
+    const kept: DemoConversation = reporting
+        ? { ...existing!, resume }
+        : { contactId, requestId: request, walk: null, ...(same && existing!.roadside ? { roadside: existing!.roadside } : {}), resume, held: [], lastSent: null };
+    await deps.save(phone, kept);
+}
+
+/**
  * TTTFG-5212: the morning reminder for one demo number, on the number's own queue so it never crosses a message the
  * client is sending. Not while the client is reporting a claim (a 5168 walkthrough in progress). remindTurn() decides
  * per open claim, sends, and writes the claim owner's day-5 and stop-day Follow-ups; when it puts the conversation back
