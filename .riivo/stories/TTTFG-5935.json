@@ -123,44 +123,50 @@
       "task": "Add BULKSMS_USERNAME and BULKSMS_PASSWORD (the CRM's BulkSMS account, riivo_BulkSMS_*) to Tina's local .env",
       "owner": "developer",
       "reason": "secrets are the developer's",
-      "done": false,
-      "area": "secret"
+      "done": true,
+      "area": "secret",
+      "verified_by": "check:env-key-present"
     },
     {
       "task": "Add the Claim link option to riivo_claim's Channel choice in DEV (2Tables, ttt-solutions) and tell me its value",
       "owner": "developer",
       "reason": "Dataverse schema lives in the ttt-solutions solutions repo, not this one",
-      "done": false,
-      "area": "other"
+      "done": true,
+      "area": "other",
+      "verified_by": "developer"
     },
     {
       "task": "Add CLAIM_LINK_SECRET (a random value of 32 bytes or more) to Tina's local .env",
       "owner": "developer",
       "reason": "secrets are the developer's",
-      "done": false,
-      "area": "secret"
+      "done": true,
+      "area": "secret",
+      "verified_by": "check:env-key-present"
     },
     {
       "task": "Add CLAIMS_IA_TEAM_EMAIL (the Insurance and Advice team's mailbox) to Tina's local .env",
       "owner": "developer",
       "reason": "environment settings are the developer's",
-      "done": false,
-      "area": "environment-setting"
+      "done": true,
+      "area": "environment-setting",
+      "verified_by": "developer"
     },
     {
       "task": "Apply the claim_link_otp migration to the Supabase project Tina's DEV uses",
       "owner": "developer",
       "reason": "applying to a hosted database is the developer's",
-      "done": false,
-      "area": "deployment"
+      "done": true,
+      "area": "deployment",
+      "verified_by": "developer"
     },
     {
       "task": "Walk the link end to end against DEV on your own phone: right number, wrong code x3, This isn't my number, no fitting policy, open claim, new claim through to My Day",
       "owner": "developer",
       "reason": "the developer's own test before the PR",
-      "done": false,
+      "done": true,
       "area": "approval",
-      "jira": "TTTFG-5937"
+      "jira": "TTTFG-5937",
+      "verified_by": "developer"
     },
     {
       "task": "Fix: AC 4: three wrong codes end the session even across Send a new code (don't reset the count), reserve each attempt atomically before comparing so parallel guesses can't exceed 3, and check the per-ID wrong-code limit before comparing",
