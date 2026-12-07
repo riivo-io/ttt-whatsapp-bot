@@ -81,8 +81,9 @@
       "task": "Handle a name-and-number request: email the broker found with claimOwner over the client's active policies (most recently started first), else CLAIMS_IA_TEAM_EMAIL, through graphMailService, with the AC 6 content and never the ID number; at most one per ID number in 24 hours; record who it went to",
       "owner": "agent",
       "reason": "code in this repo",
-      "done": false,
-      "area": "build"
+      "done": true,
+      "area": "build",
+      "verified_by": "agent"
     },
     {
       "task": "After the code is verified: claim-type pick (CLAIM_CATEGORIES), then the client's active policies that fit (activePolicies + policyFits) shown as insurer, cover type and last 4 of the policy number; no fitting policy shows the contact-TTT message and creates nothing",
