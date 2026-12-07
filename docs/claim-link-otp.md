@@ -97,10 +97,12 @@ The emails go out through Tina's Graph mailbox (`graphMailService`), as the rela
 - `src/shareclaim/`: `otp.ts` (ID check, codes, limits), `sms.ts` (BulkSMS), `page.ts` (no-script HTML), `email.ts`,
   `settings.ts`, `store.ts`, `switch.ts`.
 - `src/services/claimLink.service.ts`: builds the route's dependencies from the settings.
-- `src/services/claimsDemo.service.ts`: `claimLinkCrm()` (the CRM side) and `openClaimFromLink()` (opens the claim and
-  its guided form with WhatsApp sends suppressed, and keeps the follow-on on the client's number so the form's Submit
-  reaches the claim pack and My Day).
-- Tests: `test/unit/claimLinkOtp.test.ts`, `test/unit/shareClaim.test.ts`.
+- `src/services/claimsDemo.service.ts`: `claimLinkCrm()` (the CRM side), `openClaimFromLink()` and
+  `continueClaimFromLink()` (open or carry on the claim with WhatsApp sends suppressed, and hand back the guided-form link).
+- `src/domain/claimsDemoHost.ts`: `linkClaimFollowOn()` starts (or resumes) the claim's follow-on with the guided form and
+  puts it on the client's conversation, so the form's Submit reaches the claim pack and My Day.
+- Tests: `test/unit/claimLinkOtp.test.ts`, `test/unit/shareClaim.test.ts`, and the TTTFG-5935 tests in
+  `test/unit/claimsDemoHost.test.ts` (the real claims package: Submit, takeover, a chat report kept, Carry on).
 
 ## Later
 
