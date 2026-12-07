@@ -38,3 +38,9 @@ test-enqueue.ts
 
 # Local scratch (TTTFG-5168 claims-chat harness state)
 .work/
+.playwright-ms-auth/
+.playwright-mcp/
+test-results/
+playwright-report/
+Testing/.auth/
+Testing/reports/
