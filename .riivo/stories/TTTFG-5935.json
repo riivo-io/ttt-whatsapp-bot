@@ -307,6 +307,7 @@
   "developer": "ad.hiemstra@gmail.com",
   "started_at": "2026-12-07T10:41:38Z",
   "status": "in-review",
+  "pr_url": "https://github.com/riivo-io/ttt-whatsapp-bot/pull/94",
   "acs": {
     "source": "jira",
     "criteria": [
