@@ -1,23 +1,13 @@
 import { Router, Request, Response } from 'express';
 import { whatsappTemplateRegistry } from '../services/whatsappTemplateRegistry.service';
+import { cronAuthorized } from '../utils/cronAuth';
 
 console.log('[boot] admin.route: imports done');
 
 const router = Router();
 
-/**
- * Bearer-auth helper. Mirrors cron.route's isAuthorized pattern: in prod,
- * CRON_SECRET must be set and the Authorization header must match. In dev
- * (no secret configured) we open it up so local development isn't blocked.
- */
-function isAuthorized(req: Request): boolean {
-    const secret = process.env.CRON_SECRET;
-    if (!secret) {
-        return process.env.NODE_ENV !== 'production';
-    }
-    const auth = req.header('authorization') || '';
-    return auth === `Bearer ${secret}`;
-}
+/** Bearer CRON_SECRET; without one, open only on a developer's machine (utils/cronAuth.ts). */
+const isAuthorized = (req: Request): boolean => cronAuthorized(req);
 
 /**
  * POST /admin/templates/refresh

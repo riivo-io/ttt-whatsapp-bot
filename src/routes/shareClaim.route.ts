@@ -30,9 +30,8 @@ import { CLAIM_CATEGORIES, policiesFor, type ClaimType, type Policy } from '../d
 import { shortInsurer } from '../departments/insurance/claim';
 import { clientIp } from './signing.route';
 import {
-    codeAllowance, codeHash, codeMessage, CODE_MINUTES, emailAllowed, hmac, ipLimitReached, lastThree, MAX_WRONG_CODES,
-    MAX_WRONG_CODES_PER_ID_PER_HOUR, newCode, normaliseIdNumber, RESEND_AFTER_SECONDS, sameHash, SESSION_MINUTES, sha256, wrongCodes,
-    type CodeAllowance,
+    CODE_CHECKS, CODE_GAP_CHECK, codeHash, codeMessage, CODE_MINUTES, EMAIL_CHECKS, GUESS_CHECKS, hmac, ID_CHECKS, ipKey, lastThree, MAX_WRONG_CODES,
+    newCode, normaliseIdNumber, RESEND_AFTER_SECONDS, sameHash, SESSION_MINUTES, sha256,
 } from '../shareclaim/otp';
 import {
     busyPage, CLAIM_LINK_CSP, codePage, confirmPage, endedPage, errorPage, idPage, laterPage, noCodePage, noPolicyPage, numberPage, offPage, openClaimPage,
@@ -162,6 +161,8 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         privateHeaders(res);
         const d = getDeps();
         if (!d) return void res.status(404).type('html').send(offPage());
+        // Browsers that have been here once never go to the link over plain http again (a year; this host only).
+        if (d.publicUrl.startsWith('https://')) res.set('Strict-Transport-Security', 'max-age=31536000');
         if (req.method === 'POST') {
             // Forms post only from this site. Browsers send Origin on a POST; a different one is someone else's page.
             // The host the page was served on counts too (a custom domain in front of SIGNING_PUBLIC_URL's host).
@@ -177,8 +178,14 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
     const html = (res: Response, body: string, status = 200) => void res.status(status).type('html').send(body);
     const see = (res: Response, to = '/claim') => void res.redirect(303, to);
 
-    const event = (d: ClaimLinkDeps, req: Request, s: { id: string | null; id_hash: string; contact_id: string | null } | null, kind: ClaimLinkEvent['kind'], detail: Record<string, unknown> = {}) =>
-        d.store.addEvent({ at: nowOf(d).toISOString(), kind, session_id: s?.id ?? null, ip: clientIp(req), id_hash: s?.id_hash ?? null, contact_id: s?.contact_id ?? null, detail });
+    type EventOf = { id: string | null; id_hash: string; contact_id: string | null } | null;
+    /** An event of this request: its time, IP (and the IP's key for the limits), session, ID number and contact. */
+    const ev = (d: ClaimLinkDeps, req: Request, s: EventOf, kind: ClaimLinkEvent['kind'], detail: Record<string, unknown> = {}): ClaimLinkEvent => {
+        const ip = clientIp(req);
+        return { at: nowOf(d).toISOString(), kind, session_id: s?.id ?? null, ip, ip_key: ipKey(ip), id_hash: s?.id_hash ?? null, contact_id: s?.contact_id ?? null, detail };
+    };
+    const event = (d: ClaimLinkDeps, req: Request, s: EventOf, kind: ClaimLinkEvent['kind'], detail: Record<string, unknown> = {}) =>
+        d.store.addEvent(ev(d, req, s, kind, detail));
 
     function setCookie(d: ClaimLinkDeps, res: Response, token: string) {
         const secure = d.publicUrl.startsWith('https://') ? '; Secure' : '';
@@ -207,34 +214,33 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
     }
 
     /**
-     * Sends a code to the session's number, or says why not (AC 4). A send the gateway refuses is recorded as such, counts
-     * towards the limits, leaves the earlier code working and is said on the page. The session's wrong-code count is never
-     * reset: three wrong codes end it, however many codes were sent.
+     * Sends a code to the session's number, or says why not (AC 4). The send is recorded against the limits before the SMS
+     * goes (allow), so requests at the same moment can't all send one. A send the gateway refuses is recorded as such,
+     * counts towards the limits, leaves the earlier code working and is said on the page. The session's wrong-code count is
+     * never reset: three wrong codes end it, however many codes were sent. `saved`: the session's row is still being
+     * written (the ID page writes it while the SMS goes); the code is saved on it only once it is there.
      */
-    /**
-     * `pre.allowance`: the limits, already read alongside the step's other reads. `pre.saved`: the session's row is still
-     * being written (the ID page writes it while the SMS goes); the code is saved on it only once it is there.
-     */
-    async function sendCode(d: ClaimLinkDeps, req: Request, s: ClaimLinkSession, pre: { allowance?: CodeAllowance; saved?: Promise<unknown> } = {}): Promise<{ sent: boolean; refused?: 'too-soon' | 'hourly-limit'; info?: string }> {
-        const allowed = pre.allowance ?? await codeAllowance(d.store, s.id_hash, nowOf(d));
+    async function sendCode(d: ClaimLinkDeps, req: Request, s: ClaimLinkSession, saved?: Promise<unknown>): Promise<{ sent: boolean; refused?: 'too-soon' | 'limit'; wait?: number; info?: string }> {
+        const allowed = await d.store.allow(ev(d, req, s, 'code-sent', { channel: 'sms' }), CODE_CHECKS);
         if (!allowed.ok) {
-            return { sent: false, refused: allowed.reason, info: allowed.reason === 'too-soon'
-                ? `You can ask for a new code in ${allowed.waitSeconds} seconds.`
-                : "We've sent the most codes we can for now. Please use the last code we sent, or try again in an hour." };
+            await saved;
+            const wait = allowed.wait ?? RESEND_AFTER_SECONDS;
+            return allowed.check === CODE_GAP_CHECK
+                ? { sent: false, refused: 'too-soon', wait, info: `You can ask for a new code in ${wait} seconds.` }
+                : { sent: false, refused: 'limit', info: "We've sent the most codes we can for now. Please use the last code we sent, or try again later." };
         }
         const code = newCode();
         const expires = new Date(nowOf(d).getTime() + CODE_MINUTES * 60_000).toISOString();
         if (!(await d.sendSms(s.phone!, codeMessage(code)))) {
-            await Promise.all([pre.saved, event(d, req, s, 'code-send-failed', { channel: 'sms' })]);
+            await Promise.all([saved, d.store.updateEvent(allowed.eventId, { kind: 'code-send-failed' })]);
             return { sent: false, info: `We couldn't send the code just now. Please tap Send a new code in ${RESEND_AFTER_SECONDS} seconds.` };
         }
-        await pre.saved;
+        await saved;
         // The new code replaces every earlier one for this ID number, in this session and any other: the others are
         // cleared while this one is saved.
         await Promise.all([
             d.store.clearCodes(s.id_hash, s.id),
             d.store.updateSession(s.id, { code_hash: codeHash(d.secret, s.id_hash, code), code_expires_at: expires }),
-            event(d, req, s, 'code-sent', { channel: 'sms' }),
         ]);
         return { sent: true };
     }
@@ -282,52 +288,55 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         const id = normaliseIdNumber(raw);
         // AC 11: every ID number entered is recorded, as a hash: one that isn't valid and one this IP may not try too.
         const idHash = hmac(d.secret, 'id', id ?? raw.replace(/[\s-]/g, ''));
-        if (!id) {
-            const blocked = await ipLimitReached(d.store, ip, now);
-            await event(d, req, { id: null, id_hash: idHash, contact_id: null }, 'id-entered', blocked ? { blocked: 'ip-limit' } : { valid: false });
-            if (blocked) return html(res, busyPage(), 429);
-            return html(res, idPage("That isn't a valid South African ID number. Please check it and try again."));
-        }
-        // Everything this step reads, at once: the IP's limit, the contact, a code already sent for this ID number and
-        // the code limits. A blocked IP is still answered with the busy page only, whatever the CRM said.
-        const [blocked, client, earlier, allowance] = await Promise.all([
-            ipLimitReached(d.store, ip, now), d.findClient(id), d.store.latestCodeSession(idHash), codeAllowance(d.store, idHash, now),
+        const sessionId = crypto.randomUUID();
+        // AC 4: this IP's lookups are counted and this one recorded in one step, before anything else: a blocked IP never
+        // reaches the CRM (so it can't be used to load it), and requests sent at once can't all get through. The browser's
+        // own session is read at the same time, for a reload.
+        const [entered, current] = await Promise.all([
+            d.store.allow(ev(d, req, { id: id ? sessionId : null, id_hash: idHash, contact_id: null }, 'id-entered', id ? {} : { valid: false }), ID_CHECKS),
+            session(d, req),
         ]);
-        if (blocked) {
+        if (!entered.ok) {
             await event(d, req, { id: null, id_hash: idHash, contact_id: null }, 'id-entered', { blocked: 'ip-limit' });
             return html(res, busyPage(), 429);
         }
+        if (!id) return html(res, idPage("That isn't a valid South African ID number. Please check it and try again."));
+        // The same browser sent the same ID number again (a reload, a double tap) while its code still works: it carries on
+        // with that session and its code. A code is never copied into another session.
+        if (current && current.id_hash === idHash && current.status === 'code-sent' && current.code_hash && current.code_expires_at
+            && Date.parse(current.code_expires_at) > now.getTime()) {
+            await d.store.updateEvent(entered.eventId, { contact_id: current.contact_id, detail: { matched: true, mobile: true, again: true } });
+            return html(res, codePage(current.masked ?? ''));
+        }
+        const client = await d.findClient(id);
         const phone = client?.mobile ?? null;
         const token = crypto.randomBytes(32).toString('base64url');
         const s: ClaimLinkSession = {
-            id: crypto.randomUUID(), token_hash: sha256(token), id_hash: idHash, contact_id: client?.contactId ?? null, phone: client ? phone : null,
+            id: sessionId, token_hash: sha256(token), id_hash: idHash, contact_id: client?.contactId ?? null, phone: client ? phone : null,
             masked: phone ? lastThree(phone) : null, status: phone ? 'code-sent' : 'no-code', code_hash: null, code_expires_at: null, failed_attempts: 0,
             claim_type: null, claim_id: null, ip, created_at: now.toISOString(), expires_at: new Date(now.getTime() + SESSION_MINUTES * 60_000).toISOString(),
         };
-        const entered = () => event(d, req, s, 'id-entered', { matched: !!client, mobile: !!phone });
+        const noted = () => d.store.updateEvent(entered.eventId, { contact_id: s.contact_id, detail: { matched: !!client, mobile: !!phone } });
         setCookie(d, res, token);
         if (!phone) {
-            await Promise.all([d.store.insertSession(s), entered()]);
+            await Promise.all([d.store.insertSession(s), noted()]);
             return see(res);
         }
-        // A code sent for this ID number moments ago (a reload, another tab) still works here: no fourth code.
-        const reusable = earlier && earlier.code_hash && earlier.code_expires_at && Date.parse(earlier.code_expires_at) > now.getTime() && earlier.phone === phone;
-        if (reusable) {
-            await Promise.all([d.store.insertSession({ ...s, code_hash: earlier.code_hash, code_expires_at: earlier.code_expires_at }), entered()]);
-            return html(res, codePage(s.masked ?? ''));
-        }
-        // No code can go now, and this session would hold none: it is saved ended, and the client can only come back later.
-        if (!allowance.ok) {
-            await Promise.all([d.store.insertSession({ ...s, status: 'ended' }), entered(), event(d, req, s, 'session-ended', { reason: 'code-limit' })]);
-            return html(res, laterPage(allowance.reason === 'too-soon'
-                ? 'A code was asked for this ID number moments ago. Please wait a minute, then start again.'
-                : "We've sent the most codes we can for this ID number for now. Please try again in an hour."));
-        }
-        // The session is saved while the SMS goes.
-        const saved = Promise.all([d.store.insertSession(s), entered()]);
+        // The session is saved while the code's limits are checked and the SMS goes.
+        const saved = Promise.all([d.store.insertSession(s), noted()]);
         saved.catch(() => {});
-        const r = await sendCode(d, req, s, { allowance, saved });
+        const r = await sendCode(d, req, s, saved);
         await saved;
+        // A code for this ID number went out under a minute ago, to another window or browser. It works only there, so
+        // this one waits for its own (the 60 seconds between codes, AC 4).
+        if (r.refused === 'too-soon') {
+            return html(res, codePage(s.masked ?? '', undefined, `We sent a code to this number less than a minute ago, in another window. Use that window, or tap Send a new code here in ${r.wait} seconds.`));
+        }
+        // No code can go now (the hour's or the day's), and this session holds none: the client can only come back later.
+        if (r.refused) {
+            await end(d, req, s, 'code-limit');
+            return html(res, laterPage("We've sent the most codes we can for this ID number for now. Please try again later."));
+        }
         html(res, codePage(s.masked ?? '', undefined, r.info));
     }));
 
@@ -342,30 +351,31 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
             await end(d, req, s, 'code-expired');
             return see(res);
         }
-        // Too many wrong codes for this ID number across its sessions: counted while one of the session's three tries is
-        // taken. The try is taken before the code is compared, so parallel requests can't take more.
-        const [wrongBefore, attempt] = await Promise.all([
-            wrongCodes(d.store, s.id_hash, now), d.store.takeAttempt(s.id, MAX_WRONG_CODES, s.failed_attempts),
+        // Every guess is recorded as a wrong code before it is compared (allow: 6 an hour and 10 a day for this ID number
+        // across its sessions, 15 an hour from this IP), and one of the session's three tries is taken at the same time. So
+        // guesses sent at once, from however many sessions, are all counted before any is compared.
+        const [guess, attempt] = await Promise.all([
+            d.store.allow(ev(d, req, s, 'code-failed'), GUESS_CHECKS), d.store.takeAttempt(s.id, MAX_WRONG_CODES, s.failed_attempts),
         ]);
-        if (wrongBefore >= MAX_WRONG_CODES_PER_ID_PER_HOUR || attempt === null) {
+        if (!guess.ok || attempt === null) {
             await end(d, req, s, 'wrong-codes');
             return see(res);
         }
         const typed = String(req.body?.code ?? '').replace(/\D/g, '');
         if (sameHash(s.code_hash, codeHash(d.secret, s.id_hash, typed))) {
-            // Single use: the code stops working in every session that holds it (a reload copied it there).
+            // Single use: the code stops working in every session for this ID number. The guess was right: its event says so.
             await Promise.all([
                 d.store.clearCodes(s.id_hash),
                 d.store.updateSession(s.id, { status: 'verified', code_hash: null, code_expires_at: null }),
-                event(d, req, s, 'code-verified'),
+                d.store.updateEvent(guess.eventId, { kind: 'code-verified' }),
             ]);
             // The next pages need the client's policies and open claims: their reads start now.
             loadAhead(d, s);
             return see(res);
         }
         const wrong = attempt;
-        await event(d, req, s, 'code-failed', { attempt: wrong });
-        if (wrong >= MAX_WRONG_CODES || wrongBefore + 1 >= MAX_WRONG_CODES_PER_ID_PER_HOUR) {
+        await d.store.updateEvent(guess.eventId, { detail: { attempt: wrong } });
+        if (wrong >= MAX_WRONG_CODES) {
             await end(d, req, s, 'wrong-codes');
             return see(res);
         }
@@ -377,6 +387,7 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         const s = await session(d, req);
         if (!s || s.status !== 'code-sent' || !s.phone) return see(res);
         const r = await sendCode(d, req, s);
+        // Over the hour's or the day's codes, the session's code (if any) still works until it expires.
         html(res, codePage(s.masked ?? '', undefined, r.sent ? 'We sent you a new code. The one before it no longer works.' : r.info));
     }));
 
@@ -391,19 +402,32 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
     router.post('/number', form, handle(async (d, req, res) => {
         const s = await session(d, req);
         if (!s || (s.status !== 'code-sent' && s.status !== 'no-code')) return see(res);
-        const name = String(req.body?.name ?? '').trim().replace(/\s+/g, ' ').slice(0, 100);
+        // Only what a name and a phone number are made of goes into the email: no links, markup or other text someone could
+        // use to make TTT's email say something else (8 Dec 2026 security fix).
+        const name = String(req.body?.name ?? '').normalize('NFC').replace(/[^\p{L}\p{M} '.-]/gu, ' ').trim().replace(/\s+/g, ' ').slice(0, 60);
         const mobile = String(req.body?.mobile ?? '').trim().slice(0, 20);
         const digits = mobile.replace(/\D/g, '');
         const again = (problem: string) => html(res, s.status === 'no-code' ? noCodePage(problem) : numberPage(problem));
-        if (!name) return again('Please enter your name.');
+        if (!/\p{L}/u.test(name)) return again('Please enter your name.');
         if (digits.length < 9 || digits.length > 15 || /[^\d\s+()-]/.test(mobile)) return again('Please enter a mobile number we can call.');
+        const given = `${mobile.trim().startsWith('+') ? '+' : ''}${digits}`;
         const reason = s.status === 'no-code' ? 'no-code' : 'wrong-number';
-        let to: string | null = null;
-        let sent = false;
-        const allowed = await emailAllowed(d.store, s.id_hash, nowOf(d));
-        if (allowed) ({ to, sent } = await d.notify({ name, mobile, contactId: s.contact_id, masked: s.masked, reason }));
-        await d.store.updateSession(s.id, { status: 'requested', code_hash: null, code_expires_at: null });
-        await event(d, req, s, 'number-request', { reason, emailed: sent, emailTo: to, ...(allowed ? {} : { skipped: 'daily-limit' }) });
+        // AC 6: the email is recorded against its limits (one per ID number a day, 3 an hour from one IP, 30 an hour for
+        // the whole link) before it goes, so a burst of requests sends one. Over a limit, the person sees the same thank-you.
+        const allowed = await d.store.allow(ev(d, req, s, 'number-request', { reason, emailed: true }), EMAIL_CHECKS);
+        if (allowed.ok) {
+            const { to, sent } = await d.notify({ name, mobile: given, contactId: s.contact_id, masked: s.masked, reason });
+            await Promise.all([
+                d.store.updateEvent(allowed.eventId, { detail: { reason, emailed: sent, emailTo: to } }),
+                d.store.updateSession(s.id, { status: 'requested', code_hash: null, code_expires_at: null }),
+            ]);
+        } else {
+            const skipped = (['daily-limit', 'ip-limit', 'hourly-limit'] as const)[allowed.check] ?? 'limit';
+            await Promise.all([
+                event(d, req, s, 'number-request', { reason, emailed: false, emailTo: null, skipped }),
+                d.store.updateSession(s.id, { status: 'requested', code_hash: null, code_expires_at: null }),
+            ]);
+        }
         see(res);
     }));
 

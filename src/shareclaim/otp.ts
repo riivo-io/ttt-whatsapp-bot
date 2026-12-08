@@ -2,11 +2,12 @@
  * TTTFG-5935: the shareable claim link's identity check: an SA ID number, then a one-time code sent to the mobile number
  * already on the client's CRM contact (the 9 October 2026 rule: never a client from an ID number alone).
  *
- * Nothing here stores an ID number or a code: both are HMACs with CLAIM_LINK_SECRET. The limits (AC 4, AC 6) are counted
- * from the audit trail (store.ts), so they hold across sessions, browsers and Tina's instances.
+ * Nothing here stores an ID number or a code: both are HMACs with CLAIM_LINK_SECRET. The limits (AC 4, AC 6) are checked
+ * and recorded in one step by the store's allow() (one Postgres function under a lock), so they hold across sessions,
+ * browsers, Tina's instances and requests sent at the same moment.
  */
 import crypto from 'crypto';
-import type { ClaimLinkStore } from './store';
+import type { EventKind } from './store';
 
 export const CODE_DIGITS = 6;
 export const CODE_MINUTES = 10;
@@ -17,10 +18,6 @@ export const MAX_IDS_PER_IP_PER_HOUR = 10;
 export const EMAILS_PER_ID_PER_DAY = 1;
 /** A session works for this long after the ID number was entered. */
 export const SESSION_MINUTES = 30;
-
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
-const since = (now: Date, ms: number) => new Date(now.getTime() - ms).toISOString();
 
 /** AC 4: the code message holds only the code, the expiry and that TTT will never ask for it. No link. */
 export const codeMessage = (code: string) =>
@@ -60,25 +57,10 @@ export const sha256 = (s: string) => crypto.createHash('sha256').update(s).diges
 export const newCode = () => String(crypto.randomInt(0, 10 ** CODE_DIGITS)).padStart(CODE_DIGITS, '0');
 
 /**
- * The code's hash, tied to the ID number it was sent for. A second visit for the same ID number within the code's 10
- * minutes (the page reloaded, another tab) reuses the code already sent instead of sending a fourth.
+ * The code's hash, tied to the ID number it was sent for. The code works only in the session it was sent to: it is never
+ * copied into another session (8 Dec 2026 security fix: copies let parallel sessions guess the same code).
  */
 export const codeHash = (secret: string, idHash: string, code: string) => hmac(secret, 'code', idHash, code);
-
-/**
- * Wrong codes for one ID number in an hour, across sessions, before every session for it ends at once. Three a session
- * (AC 4) would otherwise let someone open sessions in parallel and guess on.
- */
-export const MAX_WRONG_CODES_PER_ID_PER_HOUR = 6;
-
-/** Wrong codes for this ID number in the last hour, across its sessions. */
-export async function wrongCodes(store: ClaimLinkStore, idHash: string, now: Date): Promise<number> {
-    return store.countEvents({ kind: 'code-failed', idHash, since: since(now, HOUR) });
-}
-
-export async function guessLimitReached(store: ClaimLinkStore, idHash: string, now: Date): Promise<boolean> {
-    return (await wrongCodes(store, idHash, now)) >= MAX_WRONG_CODES_PER_ID_PER_HOUR;
-}
 
 export function sameHash(a: string | null | undefined, b: string): boolean {
     if (!a) return false;
@@ -86,32 +68,82 @@ export function sameHash(a: string | null | undefined, b: string): boolean {
     return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
-/** AC 4: one IP address enters at most 10 ID numbers in an hour. */
-export async function ipLimitReached(store: ClaimLinkStore, ip: string | null, now: Date): Promise<boolean> {
-    if (!ip) return false;
-    return (await store.countEvents({ kind: 'id-entered', ip, since: since(now, HOUR) })) >= MAX_IDS_PER_IP_PER_HOUR;
+/**
+ * What the IP limits count by: an IPv4 address as it is, an IPv6 address by its /64. A phone or a household gets a whole
+ * /64, so counting single IPv6 addresses would let one device rotate through billions of them.
+ */
+export function ipKey(ip: string | null | undefined): string | null {
+    const raw = String(ip ?? '').trim().toLowerCase();
+    if (!raw) return null;
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(raw);
+    if (mapped) return mapped[1];
+    if (!raw.includes(':')) return raw;
+    const [head, tail = ''] = raw.split('::');
+    const left = head ? head.split(':') : [];
+    const right = tail ? tail.split(':') : [];
+    const groups = raw.includes('::') ? [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+    return `${groups.slice(0, 4).map((g) => (g || '0').replace(/^0+(?=.)/, '')).join(':')}::/64`;
 }
 
-export type CodeAllowance = { ok: true } | { ok: false; reason: 'hourly-limit' } | { ok: false; reason: 'too-soon'; waitSeconds: number };
+// --- the limits (AC 4, AC 6), each checked and recorded in one step by the store's allow() ---------------------------
+//
+// 8 Dec 2026 security fix: they used to be counted, then acted on, then recorded, so a burst of requests got past all
+// of them. Now a limited action starts only once allow() has counted and recorded it under a lock; the SMS, the email
+// or the code comparison comes after. The daily and per-IP caps were added at the same time. A client using the link
+// normally reaches none of them.
 
-/** What counts as a code sent for the limits: one the gateway refused counts too, so a failing gateway can't be tried without end. */
-const SENDS = ['code-sent', 'code-send-failed'] as const;
+const HOUR_S = 3_600;
+const DAY_S = 24 * HOUR_S;
 
-/** AC 4: at most 3 codes for one ID number in an hour, and 60 seconds between two. */
-export async function codeAllowance(store: ClaimLinkStore, idHash: string, now: Date): Promise<CodeAllowance> {
-    // Both read at once: one round trip to the store instead of two.
-    const [last, sent] = await Promise.all([
-        store.lastEvent({ kind: [...SENDS], idHash }),
-        store.countEvents({ kind: [...SENDS], idHash, since: since(now, HOUR) }),
-    ]);
-    if (last) {
-        const wait = RESEND_AFTER_SECONDS - Math.floor((now.getTime() - Date.parse(last.at)) / 1000);
-        if (wait > 0) return { ok: false, reason: 'too-soon', waitSeconds: wait };
-    }
-    return sent >= MAX_CODES_PER_ID_PER_HOUR ? { ok: false, reason: 'hourly-limit' } : { ok: true };
-}
+/**
+ * One limit: events of these kinds for the same ID number ('id'), the same IP ('ip', by ipKey) or the whole link
+ * ('all'), within `within` seconds. `max`: refused once there are that many. `gap`: refused while the newest is younger
+ * than `within` (the wait is given). `emailed`: only events whose detail says an email went.
+ */
+export interface LimitCheck { kinds: EventKind[]; by: 'id' | 'ip' | 'all'; within: number; max?: number; gap?: boolean; emailed?: boolean }
+/** allow()'s answer: the recorded event's id, or which check refused it (and, for a gap, the seconds to wait). */
+export type Allowed = { ok: true; eventId: number } | { ok: false; check: number; wait?: number };
 
-/** AC 6: at most one name-and-number email for one ID number in 24 hours. */
-export async function emailAllowed(store: ClaimLinkStore, idHash: string, now: Date): Promise<boolean> {
-    return (await store.countEvents({ kind: 'number-request', idHash, emailed: true, since: since(now, DAY) })) < EMAILS_PER_ID_PER_DAY;
-}
+/** AC 4: one IP enters at most 10 ID numbers an hour, and 30 a day. */
+export const MAX_IDS_PER_IP_PER_DAY = 30;
+export const ID_CHECKS: LimitCheck[] = [
+    { kinds: ['id-entered'], by: 'ip', within: HOUR_S, max: MAX_IDS_PER_IP_PER_HOUR },
+    { kinds: ['id-entered'], by: 'ip', within: DAY_S, max: MAX_IDS_PER_IP_PER_DAY },
+];
+
+/** What counts as a code sent: one the gateway refused counts too, so a failing gateway can't be tried without end. */
+export const SENDS: EventKind[] = ['code-sent', 'code-send-failed'];
+export const MAX_CODES_PER_ID_PER_DAY = 10;
+export const MAX_CODES_PER_IP_PER_HOUR = 10;
+/** AC 4: 60 seconds between codes, 3 an hour and 10 a day for one ID number; 10 an hour from one IP. */
+export const CODE_CHECKS: LimitCheck[] = [
+    { kinds: SENDS, by: 'id', within: RESEND_AFTER_SECONDS, gap: true },
+    { kinds: SENDS, by: 'id', within: HOUR_S, max: MAX_CODES_PER_ID_PER_HOUR },
+    { kinds: SENDS, by: 'id', within: DAY_S, max: MAX_CODES_PER_ID_PER_DAY },
+    { kinds: SENDS, by: 'ip', within: HOUR_S, max: MAX_CODES_PER_IP_PER_HOUR },
+];
+/** Which CODE_CHECKS entry is the 60 seconds (the others mean "no more codes for now"). */
+export const CODE_GAP_CHECK = 0;
+
+/**
+ * Wrong codes for one ID number across its sessions: 6 an hour and 10 a day; 15 an hour from one IP. A guess is
+ * recorded as wrong before it is compared, and turned into code-verified when it was right, so guesses sent at once all
+ * count.
+ */
+export const MAX_WRONG_CODES_PER_ID_PER_HOUR = 6;
+export const MAX_WRONG_CODES_PER_ID_PER_DAY = 10;
+export const MAX_WRONG_CODES_PER_IP_PER_HOUR = 15;
+export const GUESS_CHECKS: LimitCheck[] = [
+    { kinds: ['code-failed'], by: 'id', within: HOUR_S, max: MAX_WRONG_CODES_PER_ID_PER_HOUR },
+    { kinds: ['code-failed'], by: 'id', within: DAY_S, max: MAX_WRONG_CODES_PER_ID_PER_DAY },
+    { kinds: ['code-failed'], by: 'ip', within: HOUR_S, max: MAX_WRONG_CODES_PER_IP_PER_HOUR },
+];
+
+/** AC 6: one name-and-number email per ID number a day, 3 an hour from one IP, 30 an hour for the whole link. */
+export const EMAILS_PER_IP_PER_HOUR = 3;
+export const EMAILS_PER_HOUR = 30;
+export const EMAIL_CHECKS: LimitCheck[] = [
+    { kinds: ['number-request'], by: 'id', within: DAY_S, max: EMAILS_PER_ID_PER_DAY, emailed: true },
+    { kinds: ['number-request'], by: 'ip', within: HOUR_S, max: EMAILS_PER_IP_PER_HOUR, emailed: true },
+    { kinds: ['number-request'], by: 'all', within: HOUR_S, max: EMAILS_PER_HOUR, emailed: true },
+];

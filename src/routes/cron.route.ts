@@ -10,6 +10,7 @@ import { pendingIrp5Service } from '../services/pendingIrp5.service';
 import { enqueueClaimsDemoReminders, enqueueClaimsFollowUps } from '../services/claimsDemo.service';
 import { signingFromEnv } from '../signing/env';
 import { sweepSigning } from '../signing/signing';
+import { cronAuthorized } from '../utils/cronAuth';
 console.log('[boot] cron.route: imports done');
 
 // Subscriptions max out at ~70h. Renew anything within 24h of expiry.
@@ -24,18 +25,8 @@ const router = Router();
  * Returns true if authenticated.
  */
 function isAuthorized(req: Request): boolean {
-    const secret = process.env.CRON_SECRET;
-    if (!secret) {
-        // No secret configured → allow in dev. In prod, always set CRON_SECRET.
-        return process.env.NODE_ENV !== 'production';
-    }
-    const auth = req.header('authorization') || '';
-    if (auth === `Bearer ${secret}`) return true;
-
-    const headerSecret = req.header('x-cron-secret');
-    if (headerSecret === secret) return true;
-
-    return false;
+    // Without CRON_SECRET: open only on a developer's machine, never on a deployed Tina (utils/cronAuth.ts).
+    return cronAuthorized(req, { allowHeader: true });
 }
 
 /**

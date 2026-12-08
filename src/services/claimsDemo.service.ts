@@ -146,13 +146,18 @@ async function appToken(tenant: string, clientId: string, secret: string, scope:
     return j.access_token;
 }
 
-function dataverse(stats: CrmStats): Dv {
+/** The claims CRM's Web API, with a 429 waited out (dataverseCall) and no cache. */
+function freshDataverse(stats: CrmStats = newCrmStats()): Dv {
     const url = claimsCrmUrl();
     const tenant = process.env.CLAIMS_DEMO_DATAVERSE_TENANT_ID || process.env.DYNAMICS_TENANT_ID || '';
     const id = process.env.CLAIMS_DEMO_DATAVERSE_CLIENT_ID || process.env.DYNAMICS_CLIENT_ID || '';
     const secret = process.env.CLAIMS_DEMO_DATAVERSE_CLIENT_SECRET || process.env.DYNAMICS_CLIENT_SECRET || '';
+    return dataverseCall(url, () => appToken(tenant, id, secret, `${url}/.default`), { deadlineMs: DEADLINE_MS, stats });
+}
+
+function dataverse(stats: CrmStats): Dv {
     // Each row read once per message (cachedDv); a 429 waited out (dataverseCall).
-    return cachedDv(dataverseCall(url, () => appToken(tenant, id, secret, `${url}/.default`), { deadlineMs: DEADLINE_MS, stats }), stats);
+    return cachedDv(freshDataverse(stats), stats);
 }
 
 const graph: Graph = async (method, path, body, contentType) => {
@@ -696,7 +701,9 @@ export function claimLinkCrm() {
         /** AC 2, AC 3: the one active contact with this ID number (13 digits, checked), and their mobile if it can take an SMS. */
         async findClient(idNumber: string): Promise<{ contactId: string; mobile: string | null } | null> {
             if (!/^\d{13}$/.test(idNumber)) return null;
-            const r = await dv()<{ value: { contactid: string; mobilephone?: string | null }[] }>('GET',
+            // Read fresh every time, never from the shared contacts cache: a mobile number a broker just corrected, or a
+            // contact just deactivated, takes effect at once, and one entry per ID number entered isn't kept.
+            const r = await freshDataverse()<{ value: { contactid: string; mobilephone?: string | null }[] }>('GET',
                 `contacts?$select=contactid,mobilephone&$top=2&$filter=statecode eq 0 and ttt_idnumber eq '${idNumber}'`);
             // Two contacts with one ID number can't be told apart: neither gets a code.
             if (r.value.length !== 1) return null;

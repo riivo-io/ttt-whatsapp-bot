@@ -139,6 +139,8 @@ export function dataverseCall(
 /** Reads that hardly ever change, kept across messages for SHARED_TTL_MS: claim forms, document types, contacts' names. */
 const SHARED_SETS = new Set(['riivo_claimforms', 'riivo_documenttypes', 'contacts']);
 const SHARED_TTL_MS = 10 * 60_000;
+/** At most this many shared reads are kept. */
+const SHARED_MAX = 2_000;
 const shared = new Map<string, { at: number; value: Promise<unknown> }>();
 /** The table a Web API path is about: `riivo_claims(…)`, `riivo_claims?$filter=…` → riivo_claims. */
 const tableOf = (path: string) => path.split(/[(?/]/)[0];
@@ -173,7 +175,14 @@ export function cachedDv(dv: Dv, stats?: CrmStats, now: () => number = Date.now)
             const read = dv<T>('GET', path, undefined, opts);
             read.catch(() => { mine.delete(key); shared.delete(key); });
             mine.set(key, read);
-            if (SHARED_SETS.has(table)) shared.set(key, { at: now(), value: read });
+            if (SHARED_SETS.has(table)) {
+                // Bounded: what has expired goes first, then the oldest, so the map can't grow without end.
+                if (shared.size >= SHARED_MAX) {
+                    for (const [k, v] of shared) if (now() - v.at >= SHARED_TTL_MS) shared.delete(k);
+                    while (shared.size >= SHARED_MAX) shared.delete(shared.keys().next().value!);
+                }
+                shared.set(key, { at: now(), value: read });
+            }
             value = read;
         }
         return structuredClone(await value) as T;
