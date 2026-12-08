@@ -5,8 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    codeAllowance, codeMessage, emailAllowed, guessLimitReached, ipLimitReached, lastThree, newCode, normaliseIdNumber, normaliseMobile,
-    MAX_WRONG_CODES_PER_ID_PER_HOUR,
+    CODE_CHECKS, CODE_GAP_CHECK, codeMessage, EMAIL_CHECKS, GUESS_CHECKS, ID_CHECKS, ipKey, lastThree, MAX_WRONG_CODES_PER_ID_PER_HOUR, newCode,
+    normaliseIdNumber, normaliseMobile, type LimitCheck,
 } from '../../src/shareclaim/otp';
 import { bulkSms, bulkSmsFromEnv, BULKSMS_URL } from '../../src/shareclaim/sms';
 import { numberRequestEmail, type NumberRequest } from '../../src/shareclaim/email';
@@ -22,7 +22,7 @@ export function saId(first12: string): string {
 const NOW = new Date('2026-12-07T10:00:00Z');
 const ago = (s: number) => new Date(NOW.getTime() - s * 1000).toISOString();
 const ev = (kind: ClaimLinkEvent['kind'], at: string, more: Partial<ClaimLinkEvent> = {}): ClaimLinkEvent =>
-    ({ at, kind, session_id: null, ip: '1.2.3.4', id_hash: 'id-a', contact_id: null, detail: {}, ...more });
+    ({ at, kind, session_id: null, ip: '1.2.3.4', ip_key: '1.2.3.4', id_hash: 'id-a', contact_id: null, detail: {}, ...more });
 
 test('an SA ID number is 13 digits with a Luhn check digit; spaces and dashes are ignored', () => {
     const id = saId('800101500908');
@@ -53,51 +53,83 @@ test('AC 4: a code is 6 digits, and its message is the code, the 10 minutes and 
     assert.doesNotMatch(m, /https?:|www\.|\/claim/i);
 });
 
-test('AC 4: 60 seconds between codes and 3 codes per ID number an hour', async () => {
+/** allow() at NOW, for ID number `id` from `ip`. */
+const tryAt = (store: ReturnType<typeof memoryClaimLinkStore>, kind: ClaimLinkEvent['kind'], checks: readonly LimitCheck[], more: Partial<ClaimLinkEvent> = {}) =>
+    store.allow(ev(kind, NOW.toISOString(), more), checks);
+
+test('AC 4: 60 seconds between codes, 3 codes per ID number an hour and 10 a day, 10 an hour from one IP', async () => {
     const store = memoryClaimLinkStore();
-    assert.deepEqual(await codeAllowance(store, 'id-a', NOW), { ok: true });
-    await store.addEvent(ev('code-sent', ago(20)));
-    assert.deepEqual(await codeAllowance(store, 'id-a', NOW), { ok: false, reason: 'too-soon', waitSeconds: 40 });
-    assert.deepEqual(await codeAllowance(store, 'id-b', NOW), { ok: true }, 'another ID number is not held up');
+    assert.equal((await tryAt(store, 'code-sent', CODE_CHECKS)).ok, true, 'the first code is recorded');
     store.events.length = 0;
-    await store.addEvent(ev('code-sent', ago(3000)));
+    await store.addEvent(ev('code-sent', ago(20)));
+    assert.deepEqual(await tryAt(store, 'code-sent', CODE_CHECKS), { ok: false, check: CODE_GAP_CHECK, wait: 40 });
+    assert.equal((await tryAt(store, 'code-sent', CODE_CHECKS, { id_hash: 'id-b', ip: '9.9.9.9', ip_key: '9.9.9.9' })).ok, true, 'another ID number is not held up');
+    store.events.length = 0;
+    await store.addEvent(ev('code-send-failed', ago(3000)));
     await store.addEvent(ev('code-sent', ago(2000)));
-    assert.deepEqual(await codeAllowance(store, 'id-a', NOW), { ok: true });
-    await store.addEvent(ev('code-sent', ago(1000)));
-    assert.deepEqual(await codeAllowance(store, 'id-a', NOW), { ok: false, reason: 'hourly-limit' });
-    store.events.shift();
-    store.events.unshift(ev('code-sent', ago(3700)));
-    assert.deepEqual(await codeAllowance(store, 'id-a', NOW), { ok: true }, 'a code over an hour old no longer counts');
+    assert.equal((await tryAt(store, 'code-sent', CODE_CHECKS)).ok, true, 'a refused send counts, and this third one is allowed');
+    assert.deepEqual(await tryAt(store, 'code-sent', CODE_CHECKS), { ok: false, check: CODE_GAP_CHECK, wait: 60 });
+    store.events.length = 0;
+    for (const s of [3000, 2000, 1000]) await store.addEvent(ev('code-sent', ago(s)));
+    assert.deepEqual(await tryAt(store, 'code-sent', CODE_CHECKS), { ok: false, check: 1 }, 'the hour\'s 3');
+    store.events.length = 0;
+    for (let i = 0; i < 10; i++) await store.addEvent(ev('code-sent', ago(3700 + i * 3700)));
+    assert.deepEqual(await tryAt(store, 'code-sent', CODE_CHECKS), { ok: false, check: 2 }, 'the day\'s 10');
+    store.events.length = 0;
+    for (let i = 0; i < 10; i++) await store.addEvent(ev('code-sent', ago(100 + i), { id_hash: `id-${i}` }));
+    assert.deepEqual(await tryAt(store, 'code-sent', CODE_CHECKS), { ok: false, check: 3 }, 'one IP\'s 10 an hour');
 });
 
-test('AC 4: one IP address enters at most 10 ID numbers an hour', async () => {
+test('AC 4: one IP address enters at most 10 ID numbers an hour and 30 a day; an IPv6 address counts by its /64', async () => {
     const store = memoryClaimLinkStore();
     for (let i = 0; i < 9; i++) await store.addEvent(ev('id-entered', ago(60 * i), { id_hash: `id-${i}` }));
-    assert.equal(await ipLimitReached(store, '1.2.3.4', NOW), false);
-    await store.addEvent(ev('id-entered', ago(5), { id_hash: 'id-9' }));
-    assert.equal(await ipLimitReached(store, '1.2.3.4', NOW), true);
-    assert.equal(await ipLimitReached(store, '5.6.7.8', NOW), false);
-    assert.equal(await ipLimitReached(store, null, NOW), false);
+    assert.equal((await tryAt(store, 'id-entered', ID_CHECKS, { id_hash: 'id-9' })).ok, true, 'the tenth is allowed and recorded');
+    assert.deepEqual(await tryAt(store, 'id-entered', ID_CHECKS, { id_hash: 'id-10' }), { ok: false, check: 0 });
+    assert.equal((await tryAt(store, 'id-entered', ID_CHECKS, { ip: '5.6.7.8', ip_key: '5.6.7.8' })).ok, true);
+    store.events.length = 0;
+    for (let i = 0; i < 30; i++) await store.addEvent(ev('id-entered', ago(3700 + i * 1000)));
+    assert.deepEqual(await tryAt(store, 'id-entered', ID_CHECKS), { ok: false, check: 1 }, 'the day\'s 30');
+    assert.equal(ipKey('2001:db8:abcd:12:1::5'), '2001:db8:abcd:12::/64');
+    assert.equal(ipKey('2001:0db8:abcd:0012:ffff:1:2:3'), '2001:db8:abcd:12::/64');
+    assert.equal(ipKey('2001:db8::1'), '2001:db8:0:0::/64');
+    assert.equal(ipKey('::ffff:196.25.1.1'), '196.25.1.1');
+    assert.equal(ipKey('196.25.1.1'), '196.25.1.1');
+    assert.equal(ipKey(null), null);
 });
 
-test('wrong codes across sessions for one ID number end them all after 6 in an hour', async () => {
+test('wrong codes for one ID number: 6 an hour and 10 a day across its sessions, 15 an hour from one IP', async () => {
     const store = memoryClaimLinkStore();
     for (let i = 0; i < MAX_WRONG_CODES_PER_ID_PER_HOUR - 1; i++) await store.addEvent(ev('code-failed', ago(i * 60)));
-    assert.equal(await guessLimitReached(store, 'id-a', NOW), false);
-    await store.addEvent(ev('code-failed', ago(1)));
-    assert.equal(await guessLimitReached(store, 'id-a', NOW), true);
+    assert.equal((await tryAt(store, 'code-failed', GUESS_CHECKS)).ok, true, 'the sixth guess is taken');
+    assert.deepEqual(await tryAt(store, 'code-failed', GUESS_CHECKS), { ok: false, check: 0 });
+    store.events.length = 0;
+    for (let i = 0; i < 10; i++) await store.addEvent(ev('code-failed', ago(3700 + i * 3700)));
+    assert.deepEqual(await tryAt(store, 'code-failed', GUESS_CHECKS), { ok: false, check: 1 });
+    store.events.length = 0;
+    for (let i = 0; i < 15; i++) await store.addEvent(ev('code-failed', ago(60 + i), { id_hash: `id-${i}` }));
+    assert.deepEqual(await tryAt(store, 'code-failed', GUESS_CHECKS), { ok: false, check: 2 });
 });
 
-test('AC 6: one name-and-number email for one ID number in 24 hours; a request that emailed nothing does not count', async () => {
+test('AC 6: one name-and-number email per ID number a day, 3 an hour from one IP, 30 an hour for the link; one that emailed nothing does not count', async () => {
     const store = memoryClaimLinkStore();
+    const emailed = (more: Partial<ClaimLinkEvent> = {}) => tryAt(store, 'number-request', EMAIL_CHECKS, { detail: { emailed: true }, ...more });
     await store.addEvent(ev('number-request', ago(60), { detail: { emailed: false } }));
-    assert.equal(await emailAllowed(store, 'id-a', NOW), true);
-    await store.addEvent(ev('number-request', ago(23 * 3600), { detail: { emailed: true } }));
-    assert.equal(await emailAllowed(store, 'id-a', NOW), false);
-    assert.equal(await emailAllowed(store, 'id-b', NOW), true);
-    store.events.pop();
-    await store.addEvent(ev('number-request', ago(25 * 3600), { detail: { emailed: true } }));
-    assert.equal(await emailAllowed(store, 'id-a', NOW), true);
+    assert.equal((await emailed()).ok, true);
+    assert.deepEqual(await emailed(), { ok: false, check: 0 }, 'the day\'s one for this ID number');
+    assert.equal((await emailed({ id_hash: 'id-b' })).ok, true);
+    assert.equal((await emailed({ id_hash: 'id-c' })).ok, true);
+    assert.deepEqual(await emailed({ id_hash: 'id-d' }), { ok: false, check: 1 }, 'this IP\'s 3 an hour');
+    store.events.length = 0;
+    for (let i = 0; i < 30; i++) await store.addEvent(ev('number-request', ago(60 + i), { id_hash: `x-${i}`, ip: `10.0.0.${i}`, ip_key: `10.0.0.${i}`, detail: { emailed: true } }));
+    assert.deepEqual(await emailed(), { ok: false, check: 2 }, 'the whole link\'s 30 an hour');
+});
+
+test('limits recorded at the same moment: only as many as the limit allows get through', async () => {
+    const store = memoryClaimLinkStore();
+    const results = await Promise.all(Array.from({ length: 50 }, () => tryAt(store, 'code-sent', CODE_CHECKS)));
+    assert.equal(results.filter((r) => r.ok).length, 1, 'one code, not 50');
+    const guesses = await Promise.all(Array.from({ length: 100 }, (_, i) => tryAt(store, 'code-failed', GUESS_CHECKS, { session_id: `s-${i}` })));
+    assert.equal(guesses.filter((r) => r.ok).length, MAX_WRONG_CODES_PER_ID_PER_HOUR);
 });
 
 test('the code goes to BulkSMS as JSON with basic auth; a refusal or a network failure is false, never a throw', async () => {
@@ -125,13 +157,17 @@ test('AC 6: the email gives the name, the number given, the masked CRM number an
     const { subject, bodyText } = numberRequestEmail(REQUEST, { email: 'broker@ttt.test', firstName: 'Marne' }, 'https://crm/contact-1');
     assert.match(subject, /call this person back/);
     assert.match(bodyText, /^Hi Marne,/);
-    assert.match(bodyText, /Name they gave: Thandi Mokoena/);
-    assert.match(bodyText, /Mobile number they gave: 083 555 0101/);
+    assert.match(bodyText, /Name they gave \(unverified\): Thandi Mokoena/);
+    assert.match(bodyText, /Mobile number they gave \(unverified\): 083 555 0101/);
     assert.match(bodyText, /ending in •••887/);
     assert.match(bodyText, /https:\/\/crm\/contact-1/);
-    assert.match(bodyText, /Call them on the number they gave/);
-    assert.match(bodyText, /Confirm who they are/);
+    // A matched client: the broker checks with the number already on the CRM first (a takeover would ask for this change).
+    assert.match(bodyText, /First call the client on the number already on the CRM \(ending in •••887\)/);
     assert.match(bodyText, /Only then update their mobile number on the CRM/);
+    assert.match(bodyText, /Anyone can fill this in/);
+    const noMatch = numberRequestEmail({ ...REQUEST, contactId: null, masked: null, reason: 'no-code' }, { email: 'team@ttt.test' }, null);
+    assert.match(noMatch.bodyText, /Call them on the number they gave/);
+    assert.match(noMatch.bodyText, /Confirm who they are/);
     const none = numberRequestEmail({ ...REQUEST, contactId: null, masked: null, reason: 'no-code' }, { email: 'team@ttt.test' }, null);
     assert.match(none.bodyText, /^Hi there,/);
     assert.match(none.bodyText, /Mobile number on the CRM: none/);

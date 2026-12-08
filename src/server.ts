@@ -20,6 +20,8 @@ dotenv.config();
 console.log('[boot] server.ts: dotenv configured');
 
 const app = express();
+// Don't announce the framework in every response (TTTFG-5935 security review, 8 Dec 2026).
+app.disable('x-powered-by');
 const PORT = process.env.PORT || 3001;
 
 app.use(cors());

@@ -201,19 +201,40 @@ test('AC 4: a code works once, and three wrong codes end the session with no cla
         assert.deepEqual(kinds(w).filter((k) => k === 'code-failed').length, 3);
         assert.ok(kinds(w).includes('session-ended'));
 
-        // Single use: a code that worked once doesn't work again in another session.
+        // Security fix 8 Dec: a code works only in the session it was sent to. Another browser for the same ID number gets
+        // no copy of it (and no second SMS within the minute), so the code can't be guessed from many sessions at once.
         const w2 = await world();
         try {
             const first = browser(w2);
             await first.post('/claim/id', { idNumber: ID_CLIENT });
             const code = codeOf(w2);
             const second = browser(w2);
-            await second.post('/claim/id', { idNumber: ID_CLIENT });
-            assert.equal(w2.sms.length, 1, 'a second visit within 10 minutes reuses the code sent');
+            const other = await second.post('/claim/id', { idNumber: ID_CLIENT });
+            assert.equal(w2.sms.length, 1, 'no second SMS within the minute');
+            assert.match(other.text, /less than a minute ago, in another window/);
+            await second.post('/claim/code', { code });
+            assert.doesNotMatch((await second.get()).text, /What is your claim for\?/, 'the first session\'s code does not work here');
             await first.post('/claim/code', { code });
             assert.match((await first.get()).text, /What is your claim for\?/);
-            await second.post('/claim/code', { code });
-            assert.doesNotMatch((await second.get()).text, /What is your claim for\?/);
+            // Single use: once used, it works nowhere else either.
+            const third = browser(w2);
+            later(w2, 61);
+            await third.post('/claim/id', { idNumber: ID_CLIENT });
+            await third.post('/claim/code', { code });
+            assert.doesNotMatch((await third.get()).text, /What is your claim for\?/);
+
+            // The same browser sending its ID number again (a reload) carries on with its own session and code: no new SMS.
+            const w3 = await world();
+            try {
+                const b3 = browser(w3);
+                await b3.post('/claim/id', { idNumber: ID_CLIENT });
+                const again = await b3.post('/claim/id', { idNumber: ID_CLIENT });
+                assert.match(again.text, /name="code"/);
+                assert.doesNotMatch(again.text, /another window/);
+                assert.equal(w3.sms.length, 1);
+                await b3.post('/claim/code', { code: codeOf(w3) });
+                assert.match((await b3.get()).text, /What is your claim for\?/);
+            } finally { await w3.close(); }
         } finally { await w2.close(); }
     } finally { await w.close(); }
 });
@@ -356,10 +377,10 @@ test('AC 4: with no code allowed, the ID page leads to a try-later page, not a c
         const b = browser(w);
         await b.post('/claim/id', { idNumber: ID_CLIENT });
         await b.post('/claim/code', { code: codeOf(w) });
-        // Used at once; a new visit within the 60 seconds can't get a code yet.
+        // Used at once; a new visit within the 60 seconds can't get a code yet: it is told when it can ask for its own.
         const again = await browser(w).post('/claim/id', { idNumber: ID_CLIENT });
-        assert.match(again.text, /Please wait a minute, then start again/);
-        assert.doesNotMatch(again.text, /name="code"/);
+        assert.match(again.text, /less than a minute ago[\s\S]*Send a new code here in \d+ seconds/);
+        assert.equal(w.sms.length, 1);
         later(w, 61);
         const b2 = browser(w);
         await b2.post('/claim/id', { idNumber: ID_CLIENT });
@@ -369,7 +390,8 @@ test('AC 4: with no code allowed, the ID page leads to a try-later page, not a c
         // Once that code has expired, the hour's 3 codes are used: no code page, no fourth code.
         later(w, 10 * 60 + 1);
         const done = await browser(w).post('/claim/id', { idNumber: ID_CLIENT });
-        assert.match(done.text, /Please try again in an hour/);
+        assert.match(done.text, /most codes we can for this ID number for now\. Please try again later/);
+        assert.doesNotMatch(done.text, /name="code"/);
         assert.equal(w.sms.length, 3);
     } finally { await w.close(); }
 });
@@ -405,7 +427,7 @@ test('AC 5, AC 6: This isn\'t my number takes a name and number, emails once a d
         const thanks = (await b.get()).text;
         assert.match(thanks, /Thanks\. Your broker will contact you on this number\./);
         assert.equal(w.sms.length, 1, 'no code to the new number');
-        assert.deepEqual(w.requests, [{ name: 'Thandi Mokoena', mobile: '083 555 0101', contactId: 'contact-1', masked: '887', reason: 'wrong-number' }]);
+        assert.deepEqual(w.requests, [{ name: 'Thandi Mokoena', mobile: '0835550101', contactId: 'contact-1', masked: '887', reason: 'wrong-number' }]);
         assert.equal(w.opened.length, 0);
         const ev = w.store.events.find((e) => e.kind === 'number-request')!;
         assert.equal(ev.detail.emailTo, 'marne@ttt.test');
@@ -426,7 +448,7 @@ test('AC 5, AC 6: This isn\'t my number takes a name and number, emails once a d
         await stranger.post('/claim/id', { idNumber: ID_UNKNOWN });
         await stranger.post('/claim/number', { name: 'Sipho', mobile: '+27 72 000 1111' });
         assert.equal((await stranger.get()).text, thanks);
-        assert.deepEqual(w.requests.at(-1), { name: 'Sipho', mobile: '+27 72 000 1111', contactId: null, masked: null, reason: 'no-code' });
+        assert.deepEqual(w.requests.at(-1), { name: 'Sipho', mobile: '+27720001111', contactId: null, masked: null, reason: 'no-code' });
         assert.equal(w.store.events.filter((e) => e.kind === 'number-request').at(-1)!.detail.emailTo, 'team@ttt.test');
     } finally { await w.close(); }
 });
