@@ -7,11 +7,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import { claimLinkRouter, COOKIE, policyLabel, type ClaimLinkDeps, type NumberRequest, type OpenClaimRef } from '../../src/routes/shareClaim.route';
+import { AHEAD_MINUTES, claimLinkRouter, COOKIE, policyLabel, type ClaimLinkDeps, type NumberRequest, type OpenClaimRef } from '../../src/routes/shareClaim.route';
 import { memoryClaimLinkStore } from '../../src/shareclaim/store';
 import crypto from 'crypto';
 import { normaliseIdNumber } from '../../src/shareclaim/otp';
-import { CLAIM_LINK_CSP, FONT_ONLOAD_HASH, policyPage, typePage } from '../../src/shareclaim/page';
+import {
+    BUSY_SCRIPT, BUSY_SCRIPT_HASH, CLAIM_LINK_CSP, codePage, confirmPage, endedPage, errorPage, FONT_ONLOAD_HASH, idPage, laterPage, noCodePage, noPolicyPage,
+    numberPage, openClaimPage, policyPage, typePage,
+} from '../../src/shareclaim/page';
 import { HEAD } from '../../src/claimform/page';
 import { sameSite } from '../../src/routes/shareClaim.route';
 import type { Policy } from '../../src/departments/insurance/walkthrough';
@@ -570,12 +573,79 @@ test('a POST from the host the page was served on is accepted (a custom domain),
     assert.equal(sameSite('https://claims.ttt-tax.co.za', 'https://tina.azurewebsites.net', undefined), false);
 });
 
-test("the claim form's font loader is allowed by its hash only: no other script runs", () => {
+test("the claim form's font loader and the busy script are allowed by their hashes only: no other script runs", () => {
     const handler = /onload="([^"]+)"/.exec(HEAD('x'))![1];
     const hash = `'sha256-${crypto.createHash('sha256').update(handler).digest('base64')}'`;
     assert.equal(hash, FONT_ONLOAD_HASH);
-    assert.match(CLAIM_LINK_CSP, /script-src 'unsafe-hashes' 'sha256-[^']+'(;|$)/);
+    const inline = /<script>([\s\S]*?)<\/script>/.exec(idPage())![1];
+    assert.equal(inline, BUSY_SCRIPT);
+    assert.equal(`'sha256-${crypto.createHash('sha256').update(inline).digest('base64')}'`, BUSY_SCRIPT_HASH);
+    assert.match(CLAIM_LINK_CSP, new RegExp(`script-src 'unsafe-hashes' ${FONT_ONLOAD_HASH.replace(/[+/]/g, '\\$&')} ${BUSY_SCRIPT_HASH.replace(/[+/]/g, '\\$&')}(;|$)`));
     assert.doesNotMatch(CLAIM_LINK_CSP, /unsafe-inline'[^;]*script|script-src[^;]*unsafe-inline/);
+    // One script element on a page, and no src: nothing is loaded from elsewhere.
+    assert.equal((idPage().match(/<script/g) ?? []).length, 1);
+});
+
+test('Developer test 8 Dec: every button that goes to the server says what is happening while it does', () => {
+    const pages = [
+        idPage(), codePage('887'), noCodePage(), numberPage(), endedPage(), laterPage('x'), typePage([{ title: 'Car accident', description: 'd' }]),
+        policyPage('Car accident', [{ id: 'p1', insurer: 'Santam', cover: 'Motor', number: 'MV-1' }]), noPolicyPage(), openClaimPage('CLM-1', 'c1'),
+        confirmPage('Car accident', { id: 'p1', label: 'Santam · Motor · MV-1' }), errorPage(),
+    ];
+    for (const p of pages) {
+        for (const b of p.match(/<button [^>]*>/g) ?? []) assert.match(b, / data-busy="[^"]+"/, b);
+        for (const a of p.match(/<a class="btn[^>]*>/g) ?? []) assert.match(a, / data-busy="[^"]+"/, a);
+        assert.match(p, /<script>/);
+    }
+    assert.match(codePage('887'), /data-busy="Checking your code…">Continue</);
+    assert.match(confirmPage('Car accident', { id: 'p1', label: 'x' }), /data-busy="Starting your claim…">Start my claim</);
+    // A second tap does nothing while the first is under way, and a page brought back with Back is usable again.
+    assert.match(BUSY_SCRIPT, /if\(busy\)\{e\.preventDefault\(\);return;\}/);
+    assert.match(BUSY_SCRIPT, /pageshow[\s\S]*persisted\)reset\(\)/);
+    assert.match(idPage(), /\.btn \.spin \{[^}]*animation:cl-spin/);
+});
+
+test("Developer test 8 Dec: once the code is right the client's policies and open claims are read once, and a claim is started on a fresh read of the open claims", async () => {
+    const w = await world();
+    const calls = { policies: 0, open: 0 };
+    const policies = w.deps.policies, openClaims = w.deps.openClaims;
+    w.deps.policies = async (c) => { calls.policies++; return policies(c); };
+    w.deps.openClaims = async (c) => { calls.open++; return openClaims(c); };
+    try {
+        const b = await verified(w);
+        assert.deepEqual(calls, { policies: 1, open: 1 }, 'both read as soon as the code is right');
+        assert.match((await b.get()).text, /What is your claim for\?/);
+        await b.post('/claim/type', { type: '0' });
+        assert.match((await b.get()).text, /Which policy is this claim on\?/);
+        const confirm = await b.post('/claim/policy', { policy: MOTOR.id });
+        assert.match(confirm.text, /Start my claim/);
+        assert.deepEqual(calls, { policies: 1, open: 1 }, 'the type, policy and confirm pages use what was read');
+        // Another tab opened a claim on the policy meanwhile: Start reads the open claims again and offers that one.
+        w.open.push({ id: 'claim-other-tab', reference: 'CLM-0999', policyId: MOTOR.id });
+        const start = await b.post('/claim/start', { policy: MOTOR.id });
+        assert.match(start.text, /Claim CLM-0999 is still open/);
+        assert.equal(w.opened.length, 0);
+        assert.equal(calls.open, 2);
+        // After AHEAD_MINUTES the policies are read again.
+        later(w, AHEAD_MINUTES * 60 + 1);
+        await b.get();
+        assert.equal(calls.policies, 2);
+    } finally { await w.close(); }
+});
+
+test('Developer test 8 Dec: a policies read that failed is tried again on the next page, not kept', async () => {
+    const w = await world();
+    let fail = true;
+    const policies = w.deps.policies;
+    w.deps.policies = async (c) => { if (fail) throw new Error('CRM busy'); return policies(c); };
+    try {
+        const b = await verified(w);
+        await b.post('/claim/type', { type: '0' });
+        const r = await b.get();
+        assert.equal(r.res.status, 500);
+        fail = false;
+        assert.match((await b.get()).text, /Which policy is this claim on\?/);
+    } finally { await w.close(); }
 });
 
 test('Developer test 7 Dec: each choice is a card with its marker beside the text, no ring after a tap, and a centred card on a laptop', () => {

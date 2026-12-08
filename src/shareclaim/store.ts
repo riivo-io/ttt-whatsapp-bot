@@ -48,17 +48,21 @@ export interface ClaimLinkStore {
     updateSession(id: string, patch: Partial<ClaimLinkSession>): Promise<void>;
     /** Sets claim_id to `value` only while it is still empty; false when another request got there first. */
     claimSlot(id: string, value: string): Promise<boolean>;
-    /** Clears the code on every session for this ID number: a code works once, and a new one replaces it everywhere. */
-    clearCodes(idHash: string): Promise<void>;
+    /**
+     * Clears the code on every session for this ID number (but `exceptId`'s): a code works once, and a new one replaces
+     * it everywhere. Leaving the session that gets the new code alone lets its own write go at the same time.
+     */
+    clearCodes(idHash: string, exceptId?: string): Promise<void>;
     addEvent(event: ClaimLinkEvent): Promise<void>;
     countEvents(q: EventQuery): Promise<number>;
     /** The newest session for this ID number that holds a code, or null: a new session reuses its code while it works. */
     latestCodeSession(idHash: string): Promise<ClaimLinkSession | null>;
     /**
      * Takes one of the session's `max` code attempts, atomically: the new count, or null when none is left. Taken before
-     * the code is compared, so requests in parallel can't compare more than `max` codes.
+     * the code is compared, so requests in parallel can't compare more than `max` codes. `current` is the count the
+     * session was read with: the first compare-and-set uses it, saving a read.
      */
-    takeAttempt(id: string, max: number): Promise<number | null>;
+    takeAttempt(id: string, max: number, current?: number): Promise<number | null>;
     /** The newest event matching the query's kind and ID number, or null. */
     lastEvent(q: Pick<EventQuery, 'kind' | 'idHash'>): Promise<ClaimLinkEvent | null>;
 }
@@ -98,8 +102,8 @@ export function memoryClaimLinkStore(): ClaimLinkStore & { sessions: Map<string,
             if (!s || s.failed_attempts >= max) return null;
             return ++s.failed_attempts;
         },
-        async clearCodes(idHash) {
-            for (const s of sessions.values()) if (s.id_hash === idHash) Object.assign(s, { code_hash: null, code_expires_at: null });
+        async clearCodes(idHash, exceptId) {
+            for (const s of sessions.values()) if (s.id_hash === idHash && s.id !== exceptId) Object.assign(s, { code_hash: null, code_expires_at: null });
         },
         async latestCodeSession(idHash) {
             const s = [...sessions.values()].filter((x) => x.id_hash === idHash && x.code_hash).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
@@ -137,12 +141,18 @@ export function supabaseClaimLinkStore(client?: SupabaseClient): ClaimLinkStore 
             fail('claim slot', error);
             return (data ?? []).length === 1;
         },
-        async takeAttempt(id, max) {
-            // Compare-and-set on the count: a request that lost the race reads it again.
+        async takeAttempt(id, max, current) {
+            // Compare-and-set on the count: a request that lost the race reads it again. The first try uses the count the
+            // session was read with, when the caller has it.
+            let known = current;
             for (let tries = 0; tries < 5; tries++) {
-                const { data: row, error } = await db().from('claim_link_sessions').select('failed_attempts').eq('id', id).maybeSingle();
-                fail('read attempts', error);
-                const n = (row as { failed_attempts: number } | null)?.failed_attempts;
+                let n = known;
+                known = undefined;
+                if (n === undefined) {
+                    const { data: row, error } = await db().from('claim_link_sessions').select('failed_attempts').eq('id', id).maybeSingle();
+                    fail('read attempts', error);
+                    n = (row as { failed_attempts: number } | null)?.failed_attempts;
+                }
                 if (n === undefined || n >= max) return null;
                 const { data, error: e2 } = await db().from('claim_link_sessions').update({ failed_attempts: n + 1 }).eq('id', id).eq('failed_attempts', n).select('id');
                 fail('take attempt', e2);
@@ -150,8 +160,10 @@ export function supabaseClaimLinkStore(client?: SupabaseClient): ClaimLinkStore 
             }
             return null;
         },
-        async clearCodes(idHash) {
-            const { error } = await db().from('claim_link_sessions').update({ code_hash: null, code_expires_at: null }).eq('id_hash', idHash).not('code_hash', 'is', null);
+        async clearCodes(idHash, exceptId) {
+            let query = db().from('claim_link_sessions').update({ code_hash: null, code_expires_at: null }).eq('id_hash', idHash).not('code_hash', 'is', null);
+            if (exceptId) query = query.neq('id', exceptId);
+            const { error } = await query;
             fail('clear codes', error);
         },
         async latestCodeSession(idHash) {
