@@ -71,8 +71,13 @@ export const codeHash = (secret: string, idHash: string, code: string) => hmac(s
  */
 export const MAX_WRONG_CODES_PER_ID_PER_HOUR = 6;
 
+/** Wrong codes for this ID number in the last hour, across its sessions. */
+export async function wrongCodes(store: ClaimLinkStore, idHash: string, now: Date): Promise<number> {
+    return store.countEvents({ kind: 'code-failed', idHash, since: since(now, HOUR) });
+}
+
 export async function guessLimitReached(store: ClaimLinkStore, idHash: string, now: Date): Promise<boolean> {
-    return (await store.countEvents({ kind: 'code-failed', idHash, since: since(now, HOUR) })) >= MAX_WRONG_CODES_PER_ID_PER_HOUR;
+    return (await wrongCodes(store, idHash, now)) >= MAX_WRONG_CODES_PER_ID_PER_HOUR;
 }
 
 export function sameHash(a: string | null | undefined, b: string): boolean {
@@ -94,12 +99,15 @@ const SENDS = ['code-sent', 'code-send-failed'] as const;
 
 /** AC 4: at most 3 codes for one ID number in an hour, and 60 seconds between two. */
 export async function codeAllowance(store: ClaimLinkStore, idHash: string, now: Date): Promise<CodeAllowance> {
-    const last = await store.lastEvent({ kind: [...SENDS], idHash });
+    // Both read at once: one round trip to the store instead of two.
+    const [last, sent] = await Promise.all([
+        store.lastEvent({ kind: [...SENDS], idHash }),
+        store.countEvents({ kind: [...SENDS], idHash, since: since(now, HOUR) }),
+    ]);
     if (last) {
         const wait = RESEND_AFTER_SECONDS - Math.floor((now.getTime() - Date.parse(last.at)) / 1000);
         if (wait > 0) return { ok: false, reason: 'too-soon', waitSeconds: wait };
     }
-    const sent = await store.countEvents({ kind: [...SENDS], idHash, since: since(now, HOUR) });
     return sent >= MAX_CODES_PER_ID_PER_HOUR ? { ok: false, reason: 'hourly-limit' } : { ok: true };
 }
 

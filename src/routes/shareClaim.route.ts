@@ -18,6 +18,11 @@
  * The session is an httpOnly, SameSite=Strict cookie of which only the SHA-256 is stored. Every POST must come from this
  * site (Origin). Each step is recorded in claim_link_events (AC 11) and the limits are counted from there (AC 4, AC 6).
  * Mounted before the global express.json(): it reads its own small form bodies.
+ *
+ * Speed (the user, 8 Dec 2026: the steps before the form were slow). The store and the CRM are each about 250 ms away, so a
+ * step's reads that don't depend on each other go at the same time, and so do its writes. Once the code is right, the
+ * client's policies and open claims are loaded in the background and kept for the session for a few minutes, so the claim
+ * type, policy and confirm pages don't wait on the CRM. Starting or carrying on a claim reads the open claims again.
  */
 import express, { Router, type Request, type Response } from 'express';
 import crypto from 'crypto';
@@ -25,8 +30,9 @@ import { CLAIM_CATEGORIES, policiesFor, type ClaimType, type Policy } from '../d
 import { shortInsurer } from '../departments/insurance/claim';
 import { clientIp } from './signing.route';
 import {
-    codeAllowance, codeHash, codeMessage, CODE_MINUTES, emailAllowed, guessLimitReached, hmac, ipLimitReached, lastThree, MAX_WRONG_CODES,
-    newCode, normaliseIdNumber, RESEND_AFTER_SECONDS, sameHash, SESSION_MINUTES, sha256,
+    codeAllowance, codeHash, codeMessage, CODE_MINUTES, emailAllowed, hmac, ipLimitReached, lastThree, MAX_WRONG_CODES,
+    MAX_WRONG_CODES_PER_ID_PER_HOUR, newCode, normaliseIdNumber, RESEND_AFTER_SECONDS, sameHash, SESSION_MINUTES, sha256, wrongCodes,
+    type CodeAllowance,
 } from '../shareclaim/otp';
 import {
     busyPage, CLAIM_LINK_CSP, codePage, confirmPage, endedPage, errorPage, idPage, laterPage, noCodePage, noPolicyPage, numberPage, offPage, openClaimPage,
@@ -41,6 +47,10 @@ export type { NumberRequest };
 export const COOKIE = 'ttt_claim_link';
 /** claim_id while the claim is being made, so a double tap can't make two. */
 const OPENING = 'opening';
+/** How long a verified session's policies and open claims are kept before they are read again. */
+export const AHEAD_MINUTES = 5;
+/** At most this many sessions' prefetched lists are held; the oldest goes first. */
+const AHEAD_MAX = 500;
 
 export interface OpenClaimRef { id: string; reference: string; policyId?: string }
 
@@ -109,6 +119,45 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
     // The claims package's rule: a policy whose name doesn't say what it covers ("Personal") fits any claim type.
     const fitting = (p: Policy[], t: ClaimType) => policiesFor(p, t);
 
+    /**
+     * The verified session's policies and open claims, loaded once and kept for AHEAD_MINUTES (per Tina instance). A read
+     * that fails is not kept, so the next step tries again.
+     */
+    type Ahead = { at: number; policies?: Promise<Policy[]>; open?: Promise<OpenClaimRef[]> };
+    const ahead = new Map<string, Ahead>();
+    function kept<K extends 'policies' | 'open'>(d: ClaimLinkDeps, s: ClaimLinkSession, key: K, load: () => NonNullable<Ahead[K]>): NonNullable<Ahead[K]> {
+        const now = nowOf(d).getTime();
+        let entry = ahead.get(s.id);
+        if (!entry || now - entry.at > AHEAD_MINUTES * 60_000) {
+            ahead.delete(s.id);
+            for (const [k, v] of ahead) if (now - v.at > AHEAD_MINUTES * 60_000) ahead.delete(k);
+            while (ahead.size >= AHEAD_MAX) ahead.delete(ahead.keys().next().value!);
+            entry = { at: now };
+            ahead.set(s.id, entry);
+        }
+        const hit = entry[key];
+        if (hit) return hit;
+        const p = load();
+        entry[key] = p;
+        p.catch(() => {
+            const e = ahead.get(s.id);
+            if (e?.[key] === p) delete e[key];
+        });
+        return p;
+    }
+    const policiesOf = (d: ClaimLinkDeps, s: ClaimLinkSession) => kept(d, s, 'policies', () => d.policies(s.contact_id!));
+    /** `fresh`: read again (starting or carrying on a claim), and keep the new list. */
+    const openClaimsOf = (d: ClaimLinkDeps, s: ClaimLinkSession, fresh = false) => {
+        const e = ahead.get(s.id);
+        if (fresh && e) delete e.open;
+        return kept(d, s, 'open', () => d.openClaims(s.contact_id!));
+    };
+    /** Starts both reads for a session that has just been verified, without waiting for them. */
+    function loadAhead(d: ClaimLinkDeps, s: ClaimLinkSession) {
+        policiesOf(d, s).catch((e) => console.error('[ClaimLink] policies (ahead) failed:', (e as Error).message));
+        openClaimsOf(d, s).catch((e) => console.error('[ClaimLink] open claims (ahead) failed:', (e as Error).message));
+    }
+
     router.use((req, res, next) => {
         privateHeaders(res);
         const d = getDeps();
@@ -162,8 +211,12 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
      * towards the limits, leaves the earlier code working and is said on the page. The session's wrong-code count is never
      * reset: three wrong codes end it, however many codes were sent.
      */
-    async function sendCode(d: ClaimLinkDeps, req: Request, s: ClaimLinkSession): Promise<{ sent: boolean; refused?: 'too-soon' | 'hourly-limit'; info?: string }> {
-        const allowed = await codeAllowance(d.store, s.id_hash, nowOf(d));
+    /**
+     * `pre.allowance`: the limits, already read alongside the step's other reads. `pre.saved`: the session's row is still
+     * being written (the ID page writes it while the SMS goes); the code is saved on it only once it is there.
+     */
+    async function sendCode(d: ClaimLinkDeps, req: Request, s: ClaimLinkSession, pre: { allowance?: CodeAllowance; saved?: Promise<unknown> } = {}): Promise<{ sent: boolean; refused?: 'too-soon' | 'hourly-limit'; info?: string }> {
+        const allowed = pre.allowance ?? await codeAllowance(d.store, s.id_hash, nowOf(d));
         if (!allowed.ok) {
             return { sent: false, refused: allowed.reason, info: allowed.reason === 'too-soon'
                 ? `You can ask for a new code in ${allowed.waitSeconds} seconds.`
@@ -172,13 +225,17 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         const code = newCode();
         const expires = new Date(nowOf(d).getTime() + CODE_MINUTES * 60_000).toISOString();
         if (!(await d.sendSms(s.phone!, codeMessage(code)))) {
-            await event(d, req, s, 'code-send-failed', { channel: 'sms' });
+            await Promise.all([pre.saved, event(d, req, s, 'code-send-failed', { channel: 'sms' })]);
             return { sent: false, info: `We couldn't send the code just now. Please tap Send a new code in ${RESEND_AFTER_SECONDS} seconds.` };
         }
-        // The new code replaces every earlier one for this ID number, in this session and any other.
-        await d.store.clearCodes(s.id_hash);
-        await d.store.updateSession(s.id, { code_hash: codeHash(d.secret, s.id_hash, code), code_expires_at: expires });
-        await event(d, req, s, 'code-sent', { channel: 'sms' });
+        await pre.saved;
+        // The new code replaces every earlier one for this ID number, in this session and any other: the others are
+        // cleared while this one is saved.
+        await Promise.all([
+            d.store.clearCodes(s.id_hash, s.id),
+            d.store.updateSession(s.id, { code_hash: codeHash(d.secret, s.id_hash, code), code_expires_at: expires }),
+            event(d, req, s, 'code-sent', { channel: 'sms' }),
+        ]);
         return { sent: true };
     }
 
@@ -198,7 +255,7 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
                 }
                 const category = CLAIM_CATEGORIES.find((c) => c.claimType === s.claim_type);
                 if (!category) return html(res, typePage(CLAIM_CATEGORIES, problem));
-                const fit = fitting(await d.policies(s.contact_id!), category.claimType);
+                const fit = fitting(await policiesOf(d, s), category.claimType);
                 if (!fit.length) return html(res, noPolicyPage(d.contactNumber));
                 return html(res, policyPage(category.title, fit.map(policyChoice), problem));
             }
@@ -225,13 +282,21 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         const id = normaliseIdNumber(raw);
         // AC 11: every ID number entered is recorded, as a hash: one that isn't valid and one this IP may not try too.
         const idHash = hmac(d.secret, 'id', id ?? raw.replace(/[\s-]/g, ''));
-        const blocked = await ipLimitReached(d.store, ip, now);
-        if (blocked || !id) {
+        if (!id) {
+            const blocked = await ipLimitReached(d.store, ip, now);
             await event(d, req, { id: null, id_hash: idHash, contact_id: null }, 'id-entered', blocked ? { blocked: 'ip-limit' } : { valid: false });
             if (blocked) return html(res, busyPage(), 429);
             return html(res, idPage("That isn't a valid South African ID number. Please check it and try again."));
         }
-        const client = await d.findClient(id);
+        // Everything this step reads, at once: the IP's limit, the contact, a code already sent for this ID number and
+        // the code limits. A blocked IP is still answered with the busy page only, whatever the CRM said.
+        const [blocked, client, earlier, allowance] = await Promise.all([
+            ipLimitReached(d.store, ip, now), d.findClient(id), d.store.latestCodeSession(idHash), codeAllowance(d.store, idHash, now),
+        ]);
+        if (blocked) {
+            await event(d, req, { id: null, id_hash: idHash, contact_id: null }, 'id-entered', { blocked: 'ip-limit' });
+            return html(res, busyPage(), 429);
+        }
         const phone = client?.mobile ?? null;
         const token = crypto.randomBytes(32).toString('base64url');
         const s: ClaimLinkSession = {
@@ -239,29 +304,31 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
             masked: phone ? lastThree(phone) : null, status: phone ? 'code-sent' : 'no-code', code_hash: null, code_expires_at: null, failed_attempts: 0,
             claim_type: null, claim_id: null, ip, created_at: now.toISOString(), expires_at: new Date(now.getTime() + SESSION_MINUTES * 60_000).toISOString(),
         };
-        await d.store.insertSession(s);
-        await event(d, req, s, 'id-entered', { matched: !!client, mobile: !!phone });
+        const entered = () => event(d, req, s, 'id-entered', { matched: !!client, mobile: !!phone });
         setCookie(d, res, token);
-        if (phone) {
-            // A code sent for this ID number moments ago (a reload, another tab) still works here: no fourth code.
-            const earlier = await d.store.latestCodeSession(idHash);
-            const reusable = earlier && earlier.id !== s.id && earlier.code_hash && earlier.code_expires_at && Date.parse(earlier.code_expires_at) > now.getTime()
-                && earlier.phone === phone;
-            if (reusable) {
-                await d.store.updateSession(s.id, { code_hash: earlier.code_hash, code_expires_at: earlier.code_expires_at });
-                return html(res, codePage(s.masked ?? ''));
-            }
-            const r = await sendCode(d, req, s);
-            // No code can go now, and this session holds none: the client can only come back later.
-            if (r.refused) {
-                await end(d, req, s, 'code-limit');
-                return html(res, laterPage(r.refused === 'too-soon'
-                    ? 'A code was asked for this ID number moments ago. Please wait a minute, then start again.'
-                    : "We've sent the most codes we can for this ID number for now. Please try again in an hour."));
-            }
-            return html(res, codePage(s.masked ?? '', undefined, r.info));
+        if (!phone) {
+            await Promise.all([d.store.insertSession(s), entered()]);
+            return see(res);
         }
-        see(res);
+        // A code sent for this ID number moments ago (a reload, another tab) still works here: no fourth code.
+        const reusable = earlier && earlier.code_hash && earlier.code_expires_at && Date.parse(earlier.code_expires_at) > now.getTime() && earlier.phone === phone;
+        if (reusable) {
+            await Promise.all([d.store.insertSession({ ...s, code_hash: earlier.code_hash, code_expires_at: earlier.code_expires_at }), entered()]);
+            return html(res, codePage(s.masked ?? ''));
+        }
+        // No code can go now, and this session would hold none: it is saved ended, and the client can only come back later.
+        if (!allowance.ok) {
+            await Promise.all([d.store.insertSession({ ...s, status: 'ended' }), entered(), event(d, req, s, 'session-ended', { reason: 'code-limit' })]);
+            return html(res, laterPage(allowance.reason === 'too-soon'
+                ? 'A code was asked for this ID number moments ago. Please wait a minute, then start again.'
+                : "We've sent the most codes we can for this ID number for now. Please try again in an hour."));
+        }
+        // The session is saved while the SMS goes.
+        const saved = Promise.all([d.store.insertSession(s), entered()]);
+        saved.catch(() => {});
+        const r = await sendCode(d, req, s, { allowance, saved });
+        await saved;
+        html(res, codePage(s.masked ?? '', undefined, r.info));
     }));
 
     // AC 4: the code. Single use; 10 minutes; three wrong ends the session.
@@ -275,28 +342,30 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
             await end(d, req, s, 'code-expired');
             return see(res);
         }
-        // Too many wrong codes for this ID number across its sessions: checked before this code is.
-        if (await guessLimitReached(d.store, s.id_hash, now)) {
-            await end(d, req, s, 'wrong-codes');
-            return see(res);
-        }
-        // One of the session's three tries is taken before the code is compared, so parallel requests can't take more.
-        const attempt = await d.store.takeAttempt(s.id, MAX_WRONG_CODES);
-        if (attempt === null) {
+        // Too many wrong codes for this ID number across its sessions: counted while one of the session's three tries is
+        // taken. The try is taken before the code is compared, so parallel requests can't take more.
+        const [wrongBefore, attempt] = await Promise.all([
+            wrongCodes(d.store, s.id_hash, now), d.store.takeAttempt(s.id, MAX_WRONG_CODES, s.failed_attempts),
+        ]);
+        if (wrongBefore >= MAX_WRONG_CODES_PER_ID_PER_HOUR || attempt === null) {
             await end(d, req, s, 'wrong-codes');
             return see(res);
         }
         const typed = String(req.body?.code ?? '').replace(/\D/g, '');
         if (sameHash(s.code_hash, codeHash(d.secret, s.id_hash, typed))) {
             // Single use: the code stops working in every session that holds it (a reload copied it there).
-            await d.store.clearCodes(s.id_hash);
-            await d.store.updateSession(s.id, { status: 'verified', code_hash: null, code_expires_at: null });
-            await event(d, req, s, 'code-verified');
+            await Promise.all([
+                d.store.clearCodes(s.id_hash),
+                d.store.updateSession(s.id, { status: 'verified', code_hash: null, code_expires_at: null }),
+                event(d, req, s, 'code-verified'),
+            ]);
+            // The next pages need the client's policies and open claims: their reads start now.
+            loadAhead(d, s);
             return see(res);
         }
         const wrong = attempt;
         await event(d, req, s, 'code-failed', { attempt: wrong });
-        if (wrong >= MAX_WRONG_CODES || await guessLimitReached(d.store, s.id_hash, now)) {
+        if (wrong >= MAX_WRONG_CODES || wrongBefore + 1 >= MAX_WRONG_CODES_PER_ID_PER_HOUR) {
             await end(d, req, s, 'wrong-codes');
             return see(res);
         }
@@ -344,7 +413,9 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         if (!s || s.status !== 'verified' || s.claim_id) return see(res);
         const category = CLAIM_CATEGORIES[Number(req.body?.type)];
         if (!category) return html(res, typePage(CLAIM_CATEGORIES, 'Please pick one.'));
-        await d.store.updateSession(s.id, { claim_type: category.claimType });
+        // The policies (normally already loaded since the code) are made ready while the choice is saved. The redirect stays:
+        // answering the POST would save one store read but leave Back on a "resubmit the form?" screen.
+        await Promise.all([d.store.updateSession(s.id, { claim_type: category.claimType }), policiesOf(d, s).catch(() => undefined)]);
         see(res);
     }));
     router.get('/type', handle(async (d, req, res) => {
@@ -357,7 +428,7 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
     async function chosen(d: ClaimLinkDeps, s: ClaimLinkSession, policyId: string) {
         const category = CLAIM_CATEGORIES.find((c) => c.claimType === s.claim_type);
         if (!category) return null;
-        const policy = fitting(await d.policies(s.contact_id!), category.claimType).find((p) => p.id === policyId);
+        const policy = fitting(await policiesOf(d, s), category.claimType).find((p) => p.id === policyId);
         return policy ? { category, policy } : null;
     }
 
@@ -365,9 +436,9 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
     router.post('/policy', form, handle(async (d, req, res) => {
         const s = await session(d, req);
         if (!s || s.status !== 'verified' || s.claim_id) return see(res);
-        const pick = await chosen(d, s, String(req.body?.policy ?? ''));
+        const [pick, claims] = await Promise.all([chosen(d, s, String(req.body?.policy ?? '')), openClaimsOf(d, s)]);
         if (!pick) return render(d, req, res, s, 'Please pick one of your policies.');
-        const open = (await d.openClaims(s.contact_id!)).find((c) => c.policyId === pick.policy.id);
+        const open = claims.find((c) => c.policyId === pick.policy.id);
         if (open) return html(res, openClaimPage(open.reference, open.id));
         html(res, confirmPage(pick.category.title, { id: pick.policy.id, label: policyLabel(pick.policy) }));
     }));
@@ -376,12 +447,11 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         const s = await session(d, req);
         if (!s || s.status !== 'verified') return see(res);
         const claimId = String(req.body?.claim ?? '');
-        // Only this client's own open claim.
-        const open = (await d.openClaims(s.contact_id!)).find((c) => c.id === claimId);
+        // Only this client's own open claim, read again: it may have closed since the policy page.
+        const open = (await openClaimsOf(d, s, true)).find((c) => c.id === claimId);
         if (!open) return see(res);
         const { url } = await d.continueClaim({ claimId: open.id, contactId: s.contact_id!, phone: s.phone! });
-        await d.store.updateSession(s.id, { claim_id: open.id });
-        await event(d, req, s, 'claim-continued', { claimId: open.id });
+        await Promise.all([d.store.updateSession(s.id, { claim_id: open.id }), event(d, req, s, 'claim-continued', { claimId: open.id })]);
         see(res, url);
     }));
 
@@ -390,17 +460,19 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         const s = await session(d, req);
         if (!s || s.status !== 'verified') return see(res);
         if (s.claim_id) return render(d, req, res, s);
-        const pick = await chosen(d, s, String(req.body?.policy ?? ''));
+        // The open claims are read again here: a second tab may have opened one since the policy page.
+        const [pick, claims] = await Promise.all([chosen(d, s, String(req.body?.policy ?? '')), openClaimsOf(d, s, true)]);
         if (!pick) return render(d, req, res, s, 'Please pick one of your policies.');
-        // Checked again here: a second tab may have opened one since the policy page.
-        const open = (await d.openClaims(s.contact_id!)).find((c) => c.policyId === pick.policy.id);
+        const open = claims.find((c) => c.policyId === pick.policy.id);
         if (open) return html(res, openClaimPage(open.reference, open.id));
         // Marked before the claim is made, only while unmarked, so a double tap or a second tab can't make two.
         if (!(await d.store.claimSlot(s.id, OPENING))) return see(res);
         try {
             const made = await d.openClaim({ contactId: s.contact_id!, phone: s.phone!, policy: pick.policy, claimType: pick.category.claimType });
-            await d.store.updateSession(s.id, { claim_id: made.claimId });
-            await event(d, req, s, 'claim-opened', { claimId: made.claimId, reference: made.reference });
+            await Promise.all([
+                d.store.updateSession(s.id, { claim_id: made.claimId }),
+                event(d, req, s, 'claim-opened', { claimId: made.claimId, reference: made.reference }),
+            ]);
             see(res, made.url);
         } catch (e) {
             await d.store.updateSession(s.id, { claim_id: null });

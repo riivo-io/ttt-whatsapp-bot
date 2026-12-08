@@ -1,18 +1,38 @@
 /**
- * TTTFG-5935: the shareable claim link's pages. Plain HTML forms with no script, in the claim form's look (claimform/page.ts):
- * every step is a POST and a page, so it works on any phone. Nothing here shows a client's name, email address or more
+ * TTTFG-5935: the shareable claim link's pages. Plain HTML forms in the claim form's look (claimform/page.ts): every step is
+ * a POST and a page, so it works on any phone. One small script (BUSY_SCRIPT) only shows that a tap was taken; the pages
+ * work the same without it. Nothing here shows a client's name, email address or more
  * than the last 3 digits of their number (AC 2), and the first page shows nothing of anyone (AC 1).
  */
+import crypto from 'crypto';
 import { BRAND, esc, HEAD } from '../claimform/page';
 import { CODE_DIGITS } from './otp';
 
 /**
- * No script, apart from the one handler the claim form's head uses to load its font without holding up the page
- * (onload="this.media='all'", allowed by its hash only); forms post only to this site; never framed.
+ * The user (8 Dec 2026): the steps felt slow, with nothing on screen after a tap, and a code was sent twice. A button that
+ * was tapped shows a spinner and what is happening ("Checking your code…", its data-busy), and further taps on the page
+ * do nothing until the next page comes. After 6 seconds a line asks the client to keep the page open. A page brought back
+ * with the browser's Back is put back as it was.
+ */
+export const BUSY_SCRIPT = `(function(){var busy=false,timer;
+function start(el){busy=true;document.body.classList.add('busy');
+if(el){el.classList.add('busy');el.setAttribute('aria-busy','true');var t=el.getAttribute('data-busy');
+if(t){el.setAttribute('data-was',el.innerHTML);el.textContent='';var s=document.createElement('span');s.className='spin';s.setAttribute('aria-hidden','true');el.appendChild(s);el.appendChild(document.createTextNode(t));}}
+timer=setTimeout(function(){var m=document.querySelector('main');if(!m||document.getElementById('slow'))return;var n=document.createElement('div');n.id='slow';n.className='note';n.setAttribute('role','status');n.textContent='Still working on it. Please keep this page open.';m.appendChild(n);},6000);}
+function reset(){busy=false;clearTimeout(timer);document.body.classList.remove('busy');var n=document.getElementById('slow');if(n)n.parentNode.removeChild(n);
+var els=document.querySelectorAll('.busy');for(var i=0;i<els.length;i++){var el=els[i];el.classList.remove('busy');el.removeAttribute('aria-busy');var w=el.getAttribute('data-was');if(w!==null){el.innerHTML=w;el.removeAttribute('data-was');}}}
+document.addEventListener('submit',function(e){if(busy){e.preventDefault();return;}start(e.submitter||e.target.querySelector('button'));});
+document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[data-busy]'):null;if(!a)return;if(busy){e.preventDefault();return;}start(a);});
+window.addEventListener('pageshow',function(e){if(e.persisted)reset();});})();`;
+export const BUSY_SCRIPT_HASH = `'sha256-${crypto.createHash('sha256').update(BUSY_SCRIPT).digest('base64')}'`;
+
+/**
+ * Two scripts, each allowed by its hash only: the handler the claim form's head uses to load its font without holding up
+ * the page (onload="this.media='all'") and BUSY_SCRIPT. Forms post only to this site; never framed.
  */
 export const FONT_ONLOAD_HASH = "'sha256-MhtPZXr7+LpJUY5qtMutB+qWfQtMaPccfe7QXtCcEYc='";
 export const CLAIM_LINK_CSP = [
-    "default-src 'none'", `script-src 'unsafe-hashes' ${FONT_ONLOAD_HASH}`, "style-src 'unsafe-inline' https://fonts.googleapis.com", 'font-src https://fonts.gstatic.com', "img-src 'self' data:",
+    "default-src 'none'", `script-src 'unsafe-hashes' ${FONT_ONLOAD_HASH} ${BUSY_SCRIPT_HASH}`, "style-src 'unsafe-inline' https://fonts.googleapis.com", 'font-src https://fonts.gstatic.com', "img-src 'self' data:",
     "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'",
 ].join('; ');
 
@@ -80,10 +100,18 @@ body.cl { height:auto; min-height:100%; }
   .summary b { font-size:18px; }
   .note, .warn { font-size:16px; }
 }
+.btn.busy { pointer-events:none; }
+.btn .spin { display:inline-block; width:18px; height:18px; margin-right:10px; vertical-align:-3px; box-sizing:border-box; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:cl-spin .7s linear infinite; }
+@keyframes cl-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { .btn .spin { animation-duration:2s; } }
+body.busy .choices, body.busy .btn:not(.busy), body.busy input { pointer-events:none; opacity:.55; transition:opacity .15s; }
 </style>`;
 
 const page = (title: string, inner: string) =>
-    `${HEAD(title)}<body class="cl">${STYLE}<div class="app">${BRAND('Claims')}<main class="body">${inner}</main></div></body></html>`;
+    `${HEAD(title)}<body class="cl">${STYLE}<div class="app">${BRAND('Claims')}<main class="body">${inner}</main></div><script>${BUSY_SCRIPT}</script></body></html>`;
+
+/** What a button says while its step is under way. */
+const busy = (text: string) => ` data-busy="${esc(text)}"`;
 
 const notice = (text?: string, kind: 'note' | 'warn' = 'warn') => (text ? `<div class="${kind}" role="alert">${esc(text)}</div>` : '');
 
@@ -94,7 +122,7 @@ export function idPage(problem?: string): string {
 ${notice(problem)}
 <form method="post" action="/claim/id" autocomplete="off">
 <label>ID number<input type="text" name="idNumber" inputmode="numeric" pattern="[0-9 ]*" maxlength="20" required autofocus></label>
-<button class="btn" type="submit">Continue</button>
+<button class="btn" type="submit"${busy('Checking your ID number…')}>Continue</button>
 </form>`);
 }
 
@@ -105,10 +133,10 @@ export function codePage(masked: string, problem?: string, info?: string): strin
 ${notice(info, 'note')}${notice(problem)}
 <form method="post" action="/claim/code" autocomplete="off">
 <label>One-time code<input class="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="${CODE_DIGITS}" required autofocus></label>
-<button class="btn" type="submit">Continue</button>
+<button class="btn" type="submit"${busy('Checking your code…')}>Continue</button>
 </form>
-<form method="post" action="/claim/resend"><button class="btn plain" type="submit">Send a new code</button></form>
-<a class="btn plain" href="/claim/number">This isn't my number</a>`);
+<form method="post" action="/claim/resend"><button class="btn plain" type="submit"${busy('Sending a new code…')}>Send a new code</button></form>
+<a class="btn plain" href="/claim/number"${busy('One moment…')}>This isn't my number</a>`);
 }
 
 /** AC 3: no code goes out, and no-one is told why. */
@@ -129,7 +157,7 @@ const numberForm = (problem?: string) => `${notice(problem)}
 <form method="post" action="/claim/number">
 <label>Your name<input type="text" name="name" maxlength="100" autocomplete="name" required></label>
 <label>Mobile number<input type="tel" name="mobile" maxlength="20" autocomplete="tel" required></label>
-<button class="btn" type="submit">Send</button>
+<button class="btn" type="submit"${busy('Sending…')}>Send</button>
 </form>`;
 
 /** AC 5: the same thank-you in every case. */
@@ -142,13 +170,13 @@ export function thanksPage(): string {
 export function endedPage(): string {
     return page('Please start again', `<h1>Please start again</h1>
 <p>This session has ended, and no claim was made. You can start again.</p>
-<form method="post" action="/claim/restart"><button class="btn" type="submit">Start again</button></form>`);
+<form method="post" action="/claim/restart"><button class="btn" type="submit"${busy('Starting again…')}>Start again</button></form>`);
 }
 
 /** AC 4: no code can be sent for this ID number now (the 60 seconds, or 3 in the hour). No claim exists. */
 export function laterPage(text: string): string {
     return page('Please try later', `<h1>Please try again later</h1><p>${esc(text)}</p>
-<form method="post" action="/claim/restart"><button class="btn plain" type="submit">Start again</button></form>`);
+<form method="post" action="/claim/restart"><button class="btn plain" type="submit"${busy('Starting again…')}>Start again</button></form>`);
 }
 
 /** AC 4: one connection tried too many ID numbers. */
@@ -160,7 +188,7 @@ export function busyPage(): string {
 export function typePage(categories: readonly { title: string; description: string }[], problem?: string): string {
     const rows = categories.map((c, i) => choice('type', String(i), `<b>${esc(c.title)}</b><small>${esc(c.description)}</small>`)).join('\n');
     return page('What is your claim for?', `<h1>What is your claim for?</h1>${notice(problem)}
-<form method="post" action="/claim/type"><div class="choices">${rows}</div><button class="btn" type="submit">Continue</button></form>`);
+<form method="post" action="/claim/type"><div class="choices">${rows}</div><button class="btn" type="submit"${busy('Finding your policies…')}>Continue</button></form>`);
 }
 
 /** One choice card: the hidden radio, its marker beside the text (never above it), and the text. */
@@ -174,8 +202,8 @@ export interface PolicyChoice { id: string; insurer: string; cover: string; numb
 export function policyPage(typeTitle: string, policies: readonly PolicyChoice[], problem?: string): string {
     const rows = policies.map((p) => choice('policy', p.id, `<b>${esc(p.insurer)}</b><small>${[esc(p.cover), p.number ? `<span class="num">${esc(p.number)}</span>` : ''].filter(Boolean).join(' · ')}</small>`, policies.length === 1)).join('\n');
     return page('Which policy?', `<div class="eyebrow">${esc(typeTitle)}</div><h1>Which policy is this claim on?</h1>${notice(problem)}
-<form method="post" action="/claim/policy"><div class="choices">${rows}</div><button class="btn" type="submit">Continue</button></form>
-<a class="btn plain" href="/claim/type">Pick another claim type</a>`);
+<form method="post" action="/claim/policy"><div class="choices">${rows}</div><button class="btn" type="submit"${busy('One moment…')}>Continue</button></form>
+<a class="btn plain" href="/claim/type"${busy('One moment…')}>Pick another claim type</a>`);
 }
 
 /** AC 7: no fitting policy. No claim is created. */
@@ -183,28 +211,28 @@ export function noPolicyPage(contactNumber?: string | null): string {
     const call = contactNumber ? ` on ${esc(contactNumber)}` : '';
     return page('Please contact TTT', `<h1>Please contact TTT</h1>
 <p>We couldn't find a policy of yours for this kind of claim. Please contact TTT${call} and we'll help you with it.</p>
-<a class="btn plain" href="/claim/type">Pick another claim type</a>`);
+<a class="btn plain" href="/claim/type"${busy('One moment…')}>Pick another claim type</a>`);
 }
 
 /** AC 8: the policy already has an open claim; the only way on is that claim. */
 export function openClaimPage(reference: string, claimId: string): string {
     return page('You have an open claim', `<h1>You already have an open claim on this policy</h1>
 <p>Claim ${esc(reference)} is still open on this policy. Carry on with it, so it isn't claimed twice.</p>
-<form method="post" action="/claim/continue"><input type="hidden" name="claim" value="${esc(claimId)}"><button class="btn" type="submit">Carry on with ${esc(reference)}</button></form>
-<a class="btn plain" href="/claim/type">Pick another claim type</a>`);
+<form method="post" action="/claim/continue"><input type="hidden" name="claim" value="${esc(claimId)}"><button class="btn" type="submit"${busy('Opening your claim…')}>Carry on with ${esc(reference)}</button></form>
+<a class="btn plain" href="/claim/type"${busy('One moment…')}>Pick another claim type</a>`);
 }
 
 /** AC 9: the client confirms the claim type and the policy. */
 export function confirmPage(typeTitle: string, policy: { id: string; label: string }): string {
     return page('Start your claim', `<h1>Start your claim</h1>
 <div class="summary"><div><span>Claim type</span><b>${esc(typeTitle)}</b></div><div><span>Policy</span><b>${esc(policy.label)}</b></div></div>
-<form method="post" action="/claim/start"><input type="hidden" name="policy" value="${esc(policy.id)}"><button class="btn" type="submit">Start my claim</button></form>
-<a class="btn plain" href="/claim/type">Change something</a>`);
+<form method="post" action="/claim/start"><input type="hidden" name="policy" value="${esc(policy.id)}"><button class="btn" type="submit"${busy('Starting your claim…')}>Start my claim</button></form>
+<a class="btn plain" href="/claim/type"${busy('One moment…')}>Change something</a>`);
 }
 
 export function errorPage(): string {
     return page('Something went wrong', `<h1>Something went wrong</h1><p>Sorry, that didn't work. Please try again in a few minutes.</p>
-<a class="btn plain" href="/claim">Try again</a>`);
+<a class="btn plain" href="/claim"${busy('One moment…')}>Try again</a>`);
 }
 
 export function offPage(): string {
