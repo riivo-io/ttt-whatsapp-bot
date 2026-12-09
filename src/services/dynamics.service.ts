@@ -2173,10 +2173,10 @@ export class DynamicsService {
         fileName: string,
         mimeType: string,
         fileBuffer: Buffer
-    ): Promise<void> {
+    ): Promise<boolean> {
         if (!entity) {
             console.warn('[Dynamics CRM] Cannot upload document: No linked entity found.');
-            return;
+            return false;
         }
 
         const base64Content = fileBuffer.toString('base64');
@@ -2207,8 +2207,10 @@ export class DynamicsService {
                 payload: { subject: payload.subject, filename: payload.filename, mimetype: payload.mimetype, objecttypecode: payload.objecttypecode },
                 triggeredBy: entity.id,
             });
+            return true;
         } catch (error: any) {
             console.error('[Dynamics CRM] Document upload failed:', error?.response?.data?.error?.message || error.message);
+            return false;
         }
     }
 
