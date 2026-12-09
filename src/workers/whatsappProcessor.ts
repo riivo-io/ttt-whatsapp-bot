@@ -1215,15 +1215,21 @@ async function processMessage(incoming: IncomingMessage, outboundPrefix?: string
             // Tina writes nothing and only confirms receipt; for an IRP5 she reads
             // it for the advice list (decision 1), naming it only if her read
             // recognises it.
-            const kept = await handOverOrKeep(
-                { wamid, from, fileName: document.filename, mimeType, buffer: documentBuffer, caption },
-                { id: crmEntity.id, type: 'client' },
-            );
+            // The advice read runs alongside the hand-over so the receipt isn't
+            // held up by OCR after the POST (PRD goal: receipt within 10 seconds).
+            const [kept, read] = await Promise.all([
+                handOverOrKeep(
+                    { wamid, from, fileName: document.filename, mimeType, buffer: documentBuffer, caption },
+                    { id: crmEntity.id, type: 'client' },
+                ),
+                docType === 'IRP5'
+                    ? readIrp5ForAdvice({ contactId: crmEntity.id, fileName: document.filename, mimeType, buffer: documentBuffer })
+                    : Promise.resolve(null),
+            ]);
             docFiled = kept.landed;
             if (!kept.landed) {
                 ack = "I got the file but hit a snag passing it to the team. Please try resending in a few minutes, and your consultant will follow up if it keeps failing.";
-            } else if (docType === 'IRP5') {
-                const read = await readIrp5ForAdvice({ contactId: crmEntity.id, fileName: document.filename, mimeType, buffer: documentBuffer });
+            } else if (read) {
                 const season = getCurrentSaTaxYear().label;
                 ack = irp5ReadRecognised(read)
                     ? buildIrp5ReceivedAck({

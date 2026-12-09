@@ -142,6 +142,8 @@ class GraphMailService {
         subject: string;
         bodyText: string;
         replyToMessageId?: string;
+        /** Inline file attachments. Graph caps the whole request at 4 MB, so keep files under ~3 MB. */
+        attachments?: { name: string; contentType: string; content: Buffer }[];
     }): Promise<boolean> {
         try {
             const headers = await this.authedHeaders({ 'Content-Type': 'application/json' });
@@ -167,6 +169,14 @@ class GraphMailService {
             };
             if (ccList.length > 0) {
                 message.ccRecipients = ccList.map(address => ({ emailAddress: { address } }));
+            }
+            if (params.attachments?.length) {
+                message.attachments = params.attachments.map(a => ({
+                    '@odata.type': '#microsoft.graph.fileAttachment',
+                    name: a.name,
+                    contentType: a.contentType,
+                    contentBytes: a.content.toString('base64'),
+                }));
             }
 
             const url = `${GRAPH_BASE}${this.mailboxPath()}/sendMail`;

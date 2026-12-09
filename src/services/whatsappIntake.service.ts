@@ -2,6 +2,7 @@ import * as msal from '@azure/msal-node';
 import axios from 'axios';
 import FormData from 'form-data';
 import { dynamicsService } from './dynamics.service';
+import { graphMailService } from './graphMail.service';
 import {
     buildIntakeMetadata,
     classifyIntakeResponse,
@@ -32,6 +33,10 @@ export type IntakeFile = {
 };
 
 const RETRY_DELAYS_MS = [1000, 3000];
+
+const TAXCREW_EMAIL = 'taxcrew@ttt-tax.co.za';
+/** Graph's sendMail request is capped at 4 MB and base64 adds a third. */
+const MAX_EMAIL_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 
 let cca: msal.ConfidentialClientApplication | null = null;
 let cachedToken: { value: string; expiresAt: number } | null = null;
@@ -130,17 +135,55 @@ export async function handOverToIntake(file: IntakeFile): Promise<HandOverResult
 }
 
 /**
- * Hand over; if that fails, put the file on the contact/lead as a Note so a
- * consultant still sees it (the file is never lost). No list rows or SharePoint
- * copies, so nothing clashes with the agent. Returns whether the file landed.
+ * Last resort for a file from a number with no contact or lead (so no Note is
+ * possible): email it to taxcrew so a person still sees it. A file too big to
+ * attach still gets an email with the sender's number and file name, so the
+ * team can ask for it again. Returns whether the file itself reached the inbox.
+ */
+async function emailToTeam(file: IntakeFile): Promise<boolean> {
+    const attach = file.buffer.length <= MAX_EMAIL_ATTACHMENT_BYTES;
+    const bodyText = [
+        `A file arrived on WhatsApp from ${file.from}, a number with no contact or lead in Dynamics.`,
+        'The hand-over to the filing agent failed, so it was not filed anywhere.',
+        '',
+        `File: ${file.fileName} (${file.mimeType}, ${file.buffer.length} bytes)`,
+        file.caption ? `Caption: ${file.caption}` : '',
+        `WhatsApp message id: ${file.wamid}`,
+        '',
+        attach
+            ? 'The file is attached. Please file it or link it once the sender is identified.'
+            : 'The file was too large to attach. Please ask the sender to send it again.',
+    ].filter(line => line !== '').join('\n');
+    const sent = await graphMailService.sendMail({
+        to: TAXCREW_EMAIL,
+        subject: `WhatsApp file from an unknown number (${file.from}) needs filing`,
+        bodyText,
+        attachments: attach ? [{ name: file.fileName, contentType: file.mimeType, content: file.buffer }] : undefined,
+    });
+    return sent && attach;
+}
+
+/**
+ * Hand over; if that fails, put the file on the contact/lead as a Note, or for
+ * an unknown number email it to taxcrew, so a consultant still sees it (the
+ * file is never lost). No list rows or SharePoint copies, so nothing clashes
+ * with the agent. Returns whether the file landed.
  */
 export async function handOverOrKeep(
     file: IntakeFile,
     entity: { id: string; type: string } | null,
-): Promise<{ landed: boolean; via: 'intake' | 'note' | 'none' }> {
+): Promise<{ landed: boolean; via: 'intake' | 'note' | 'email' | 'none' }> {
     const result = await handOverToIntake(file);
     if (result.status === 'accepted') return { landed: true, via: 'intake' };
-    if (!entity) return { landed: false, via: 'none' };
+    if (!entity) {
+        const emailed = await emailToTeam(file);
+        if (emailed) {
+            console.error(`[Intake] intake_fallback wamid=${file.wamid} phone=${file.from} file="${file.fileName}" emailed to taxcrew`);
+            return { landed: true, via: 'email' };
+        }
+        console.error(`[Intake] intake_fallback_failed wamid=${file.wamid} phone=${file.from} file="${file.fileName}" no contact, file not emailed`);
+        return { landed: false, via: 'none' };
+    }
     const saved = await dynamicsService.uploadDocument(entity, `[WhatsApp intake failed] ${file.fileName}`, file.mimeType, file.buffer);
     if (saved) {
         console.error(`[Intake] intake_fallback wamid=${file.wamid} ${entity.type}=${entity.id} file="${file.fileName}" kept as a Note`);
