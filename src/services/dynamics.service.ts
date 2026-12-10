@@ -1397,7 +1397,8 @@ export class DynamicsService {
         // are marked Business Required at the table level.
         clientType?: number;        // riivo_clienttype Choice (0=Individual,1=Business,2=Private Company,3=Closed Corp,4=Business Trust,5=Sole Prop)
         leadType?: number;          // riivo_leadtype Choice (100000000=Tax,100000001=Accounting,463630001=Long Term Insurance,463630002=Short Term Insurance)
-        leadSource?: number;        // riivo_leadsource Choice (e.g. 463630005=WhatsApp — new option, may not exist in every env yet)
+        leadSource?: number;        // riivo_leadsource Choice (global riivo_leadsources). Never 463630005: in PROD that is "Refer and Earn"
+        referralCode?: string;      // written to riivo_referralcode + riivo_referralcodeused + riivo_referraldate, like the website; the PROD reroute flow matches it
         industryId?: string;        // riivo_industries GUID for riivo_Industry_lookup
         ownerSystemUserId?: string; // systemuser GUID for ownerid
         ownerTeamId?: string;       // team GUID for ownerid — takes precedence over ownerSystemUserId when set
@@ -1414,6 +1415,11 @@ export class DynamicsService {
         if (typeof params.clientType === 'number') payload['riivo_clienttype'] = params.clientType;
         if (typeof params.leadType === 'number') payload['riivo_leadtype'] = params.leadType;
         if (typeof params.leadSource === 'number') payload['riivo_leadsource'] = params.leadSource;
+        if (params.referralCode) {
+            payload['riivo_referralcode'] = params.referralCode;
+            payload['riivo_referralcodeused'] = params.referralCode;
+            payload['riivo_referraldate'] = new Date().toISOString();
+        }
         if (params.industryId) payload['riivo_Industry_lookup@odata.bind'] = `/riivo_industries(${params.industryId})`;
         if (params.ownerTeamId) {
             payload['ownerid@odata.bind'] = `/teams(${params.ownerTeamId})`;
@@ -1438,6 +1444,14 @@ export class DynamicsService {
                 const next = { ...currentPayload };
                 delete next['riivo_leadsource'];
                 console.warn('[Dynamics CRM] riivo_leadsource rejected — retrying lead without it');
+                return next;
+            }
+            if ('riivo_referralcode' in currentPayload && lower.includes('riivo_referral')) {
+                const next = { ...currentPayload };
+                delete next['riivo_referralcode'];
+                delete next['riivo_referralcodeused'];
+                delete next['riivo_referraldate'];
+                console.warn('[Dynamics CRM] referral code fields rejected — retrying lead without them (code kept in notes)');
                 return next;
             }
             if ('ownerid@odata.bind' in currentPayload && (lower.includes('ownerid') || lower.includes('systemuser') || lower.includes('team') || lower.includes('does not exist'))) {
