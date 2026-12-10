@@ -14,9 +14,11 @@ import {
     classifyIntakeResponse,
     intakeConfigured,
     intakeEnabledFor,
+    isStateBTaxLead,
+    planPendingIrp5Apply,
     toIntakeNumber,
 } from '../../src/domain/whatsappIntake';
-import { buildIntakeReceiptAck, clientWrongYearNote, irp5ReadRecognised } from '../../src/domain/intakeReply';
+import { buildIntakeReceiptAck, buildLeadIrp5Ack, clientWrongYearNote, irp5ReadRecognised } from '../../src/domain/intakeReply';
 
 // ── Flag and pilot allowlist ────────────────────────────────────────────
 
@@ -111,4 +113,51 @@ test('wrong-year note is client-facing, and absent for the season or an unknown 
     const note = clientWrongYearNote(2026, 2027) as string;
     assert.match(note, /2026 tax year/);
     assert.doesNotMatch(note, /Ask the client/);
+});
+
+// --- Slice 2: leads (decision 2) ---
+
+const TAX = 100000000;
+
+test('isStateBTaxLead: LoE signed and OTP not done, on the Tax track', () => {
+    assert.equal(isStateBTaxLead({ loeReceived: true, otpCompleted: false, leadType: TAX }, TAX), true);
+    assert.equal(isStateBTaxLead({ loeReceived: true, otpCompleted: null, leadType: null }, TAX), true);
+});
+
+test('isStateBTaxLead: not State B before the LoE, after the OTP, or off the Tax track', () => {
+    assert.equal(isStateBTaxLead({ loeReceived: false, otpCompleted: false, leadType: TAX }, TAX), false);
+    assert.equal(isStateBTaxLead({ loeReceived: true, otpCompleted: true, leadType: TAX }, TAX), false);
+    assert.equal(isStateBTaxLead({ loeReceived: true, otpCompleted: false, leadType: 100000001 }, TAX), false);
+});
+
+test('planPendingIrp5Apply: a records-only row writes the IRP5 record only and keeps an existing one', () => {
+    assert.deepEqual(
+        planPendingIrp5Apply({ sharepoint_url: null, extracted_fields: { riivo_certificatenumber: 'C1' } }),
+        { writeIrp5Record: true, writeListRow: false, keepExistingRecord: true },
+    );
+});
+
+test("planPendingIrp5Apply: a row Tina filed herself keeps today's record + list row", () => {
+    assert.deepEqual(
+        planPendingIrp5Apply({ sharepoint_url: 'https://sp/leads/x.pdf', extracted_fields: { riivo_certificatenumber: 'C1' } }),
+        { writeIrp5Record: true, writeListRow: true, keepExistingRecord: false },
+    );
+});
+
+test('planPendingIrp5Apply: no extracted fields means no IRP5 record', () => {
+    assert.equal(planPendingIrp5Apply({ sharepoint_url: null, extracted_fields: {} }).writeIrp5Record, false);
+    assert.equal(planPendingIrp5Apply({ sharepoint_url: null, extracted_fields: null }).writeIrp5Record, false);
+});
+
+test('buildLeadIrp5Ack: names employer and year, no advice list, no claim about what is outstanding', () => {
+    const ack = buildLeadIrp5Ack({ employerName: 'Acme', assessmentYear: 2026 });
+    assert.match(ack, /Got your IRP5 from Acme for the 2026 tax year/);
+    assert.match(ack, /once your eFiling is set up/);
+    assert.doesNotMatch(ack, /outstanding|still need|missing/i);
+});
+
+test('buildLeadIrp5Ack: works without employer or year, and carries the wrong-year note', () => {
+    assert.match(buildLeadIrp5Ack({}), /^Got your IRP5, thanks ✅/);
+    const note = clientWrongYearNote(2024, 2026);
+    assert.match(buildLeadIrp5Ack({ assessmentYear: 2024, wrongYearNote: note }), /Just so you know, this one reads as the 2024 tax year/);
 });

@@ -1,11 +1,12 @@
 import { claudeService } from '../services/claude.service';
 import { metaWhatsAppService } from '../services/meta.service';
-import { dynamicsService, REQUEST_STATUSCODE } from '../services/dynamics.service';
+import { dynamicsService, REQUEST_STATUSCODE, LEAD_TYPE_TAX } from '../services/dynamics.service';
 import { supabaseService, BadDebtDetail } from '../services/supabase.service';
 import { invoiceGenService, buildInvoiceGenPayload } from '../services/invoiceGen.service';
-import { stagePendingUpload, peekPendingUpload, clearPendingUpload, saveClientDocumentDirect, processClientIrp5Upload, readIrp5ForAdvice } from '../services/pendingUpload.service';
+import { stagePendingUpload, peekPendingUpload, clearPendingUpload, saveClientDocumentDirect, processClientIrp5Upload, readIrp5ForAdvice, readAndStageLeadIrp5 } from '../services/pendingUpload.service';
 import { shouldHandOver, handOverOrKeep } from '../services/whatsappIntake.service';
-import { buildIntakeReceiptAck, clientWrongYearNote, irp5ReadRecognised } from '../domain/intakeReply';
+import { buildIntakeReceiptAck, buildLeadIrp5Ack, clientWrongYearNote, irp5ReadRecognised } from '../domain/intakeReply';
+import { isStateBTaxLead } from '../domain/whatsappIntake';
 import { inferDocTypeFromFilename } from '../utils/docTypeMapping';
 import { pendingIrp5Service } from '../services/pendingIrp5.service';
 import { caseService } from '../services/case.service';
@@ -427,6 +428,66 @@ async function handTaxFormReturnToIntake(
     } catch (e) {
         console.warn('[Processor] Tax-form return log failed:', (e as Error).message);
     }
+}
+
+/**
+ * A lead's file when the hand-over is on (docs/PRD-whatsapp-intake-handover.md,
+ * decision 2). Hand-over and, for a State B Tax lead, Tina's read-and-stage run
+ * side by side so the receipt isn't held up. The IRP5 is named only when her
+ * read recognises it. No case: leads never had one for an upload.
+ */
+async function handLeadFileToIntake(
+    lead: any,
+    from: string,
+    sessionId: string,
+    incomingText: string,
+    wamid: string,
+    file: { fileName: string; mimeType: string; buffer: Buffer; caption: string },
+): Promise<void> {
+    const stateB = isStateBTaxLead(
+        { loeReceived: lead.loeReceived, otpCompleted: lead.otpCompleted, leadType: lead.leadType },
+        LEAD_TYPE_TAX,
+    );
+
+    await supabaseService.saveMessage(sessionId, 'user', incomingText);
+    try {
+        await dynamicsService.logMessage(lead, incomingText || '(document)', 'Incoming', from, null, wamid);
+    } catch (e) {
+        console.warn('[Processor] Lead doc incoming log failed:', (e as Error).message);
+    }
+
+    const [kept, read] = await Promise.all([
+        handOverOrKeep(
+            { wamid, from, fileName: file.fileName, mimeType: file.mimeType, buffer: file.buffer, caption: file.caption },
+            { id: lead.id, type: 'lead' },
+        ),
+        stateB
+            ? readAndStageLeadIrp5({ leadId: lead.id, phone: from, fileName: file.fileName, mimeType: file.mimeType, buffer: file.buffer })
+            : Promise.resolve(null),
+    ]);
+    clearPendingUpload(from);
+
+    let ack: string;
+    if (!kept.landed) {
+        ack = "I got the file but hit a snag passing it to the team. Please try resending in a few minutes, and your consultant will follow up if it keeps failing.";
+    } else if (read && irp5ReadRecognised(read)) {
+        ack = buildLeadIrp5Ack({
+            employerName: read.employerName,
+            assessmentYear: read.assessmentYear,
+            wrongYearNote: clientWrongYearNote(read.assessmentYear, getCurrentSaTaxYear().label),
+        });
+    } else {
+        ack = buildIntakeReceiptAck();
+    }
+
+    await supabaseService.saveMessage(sessionId, 'assistant', ack);
+    const ackWamid = await metaWhatsAppService.sendMessage(from, ack);
+    try {
+        await dynamicsService.logMessage(lead, ack, 'Outgoing', from, null, ackWamid);
+    } catch (e) {
+        console.warn('[Processor] Lead doc outgoing log failed:', (e as Error).message);
+    }
+    console.log(`[Processor] lead_doc_handed_over phone=${from} lead=${lead.id} via=${kept.via} stateB=${stateB} irp5_staged=${read?.staged === true}`);
 }
 
 async function resolveSender(phoneNumber: string): Promise<ResolvedEntity> {
@@ -1291,6 +1352,21 @@ async function processMessage(incoming: IncomingMessage, outboundPrefix?: string
         }
 
         console.log(`[Processor] doc_saved phone=${from} type=${docType} case=${docCrmRequestId || 'none'} caption=${caption ? 'yes' : 'no'}`);
+        return;
+    }
+
+    // Lead file with the hand-over on (PRD decision 2, slice 2): the filing agent
+    // files it in the Lead library, which TTT's "Convert to Contact" flow moves
+    // to the contact. Tina doesn't ask for the type and writes nothing, except
+    // for a State B Tax lead's IRP5: she stages its details so the IRP5 record
+    // appears on conversion (the agent writes none for a lead).
+    if (crmEntity.type === 'lead' && document && documentBuffer && wamid && shouldHandOver(from)) {
+        await handLeadFileToIntake(crmEntity, from, session.id, effectiveText, wamid, {
+            fileName: document.filename,
+            mimeType: documentMime || document.mimeType,
+            buffer: documentBuffer,
+            caption: (text || '').trim(),
+        });
         return;
     }
 

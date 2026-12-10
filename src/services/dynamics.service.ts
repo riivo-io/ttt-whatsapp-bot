@@ -2401,6 +2401,8 @@ export class DynamicsService {
         filename: string;
         sharepointUrl?: string;
         fields: Record<string, any>;
+        /** When a record with this certificate number exists, leave it untouched (it may be the filing agent's). */
+        keepExisting?: boolean;
     }): Promise<{ success: boolean; recordId?: string; updated?: boolean; error?: string }> {
         const payload: Record<string, any> = {
             ...params.fields,
@@ -2426,6 +2428,10 @@ export class DynamicsService {
                     },
                 });
                 const existing = response.data?.value?.[0];
+                if (existing?.riivo_irp5id && params.keepExisting) {
+                    console.log(`[Dynamics CRM] riivo_irp5s ${existing.riivo_irp5id} (cert ${certNumber}) already on contact ${params.contactId}, left as it is`);
+                    return { success: true, recordId: existing.riivo_irp5id, updated: false };
+                }
                 if (existing?.riivo_irp5id) {
                     const recordUrl = `${this.baseUrl}/api/data/v9.2/riivo_irp5s(${existing.riivo_irp5id})`;
                     await this.crmPatch('riivo_irp5s', recordUrl, payload, params.contactId);

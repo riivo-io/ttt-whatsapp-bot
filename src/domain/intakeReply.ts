@@ -29,3 +29,19 @@ export function clientWrongYearNote(certYear: number | null | undefined, seasonY
     if (typeof certYear !== 'number' || certYear === seasonYear) return undefined;
     return `this one reads as the ${certYear} tax year, and we're working on ${seasonYear} returns now. If you meant to send a different one, just send it through too.`;
 }
+
+/**
+ * Receipt for a State B lead's IRP5 when Tina's read recognised it. No advice
+ * list: a lead has no profile yet, and the consultant picks the return up once
+ * the lead is set up on eFiling.
+ */
+export function buildLeadIrp5Ack(opts: {
+    employerName?: string | null;
+    assessmentYear?: number | null;
+    wrongYearNote?: string;
+}): string {
+    const from = opts.employerName ? ` from ${opts.employerName}` : '';
+    const year = typeof opts.assessmentYear === 'number' ? ` for the ${opts.assessmentYear} tax year` : '';
+    const note = opts.wrongYearNote ? ` Just so you know, ${opts.wrongYearNote}` : '';
+    return `Got your IRP5${from}${year}, thanks ✅ It's safely with our team, and your consultant will work with it once your eFiling is set up.${note} Anything else I can help with?`;
+}
