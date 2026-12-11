@@ -3,9 +3,9 @@ import { metaWhatsAppService } from '../services/meta.service';
 import { dynamicsService, REQUEST_STATUSCODE, LEAD_TYPE_TAX } from '../services/dynamics.service';
 import { supabaseService, BadDebtDetail } from '../services/supabase.service';
 import { invoiceGenService, buildInvoiceGenPayload } from '../services/invoiceGen.service';
-import { stagePendingUpload, peekPendingUpload, clearPendingUpload, saveClientDocumentDirect, processClientIrp5Upload, readIrp5ForAdvice, readAndStageLeadIrp5 } from '../services/pendingUpload.service';
+import { stagePendingUpload, peekPendingUpload, clearPendingUpload, saveClientDocumentDirect, processClientIrp5Upload, readAndStageLeadIrp5 } from '../services/pendingUpload.service';
 import { shouldHandOver, handOverOrKeep } from '../services/whatsappIntake.service';
-import { buildIntakeReceiptAck, buildLeadIrp5Ack, clientWrongYearNote, irp5ReadRecognised } from '../domain/intakeReply';
+import { buildIntakeReceiptAck } from '../domain/intakeReply';
 import { isStateBTaxLead } from '../domain/whatsappIntake';
 import { inferDocTypeFromFilename } from '../utils/docTypeMapping';
 import { pendingIrp5Service } from '../services/pendingIrp5.service';
@@ -13,7 +13,6 @@ import { caseService } from '../services/case.service';
 import { decideCaseRouting, parseFeedbackButton } from '../domain/caseRouting';
 import { decideConversationCap } from '../domain/conversationCap';
 import { decideFeedbackReply } from '../domain/feedbackReply';
-import { buildIrp5ReceivedAck } from '../domain/irp5Reply';
 import { sharePointService } from '../services/sharepoint.service';
 import {
     matchFormByFilename,
@@ -372,7 +371,7 @@ async function handleTaxFormReturn(
         console.log(`[TaxForms] return_tagged key=${formMatch.key} clientId=${crmEntity.id}`);
     }
 
-    const ack = `Got your ${formMatch.label} — filed under your ${year} return. Thanks!`;
+    const ack = buildIntakeReceiptAck();
     await supabaseService.saveMessage(sessionId, 'user', incomingText);
     await supabaseService.saveMessage(sessionId, 'assistant', ack);
     const ackWamid = await metaWhatsAppService.sendMessage(phoneNumber, ack);
@@ -417,7 +416,7 @@ async function handTaxFormReturnToIntake(
     console.log(`[TaxForms] return_handed_over key=${formMatch.key} clientId=${crmEntity.id} source=${source} via=${kept.via}`);
 
     const ack = kept.landed
-        ? buildIntakeReceiptAck({ formLabel: formMatch.label })
+        ? buildIntakeReceiptAck()
         : "I got the file but hit a snag passing it to the team. Please try resending in a few minutes, and your consultant will follow up if it keeps failing.";
     await supabaseService.saveMessage(sessionId, 'user', incomingText);
     await supabaseService.saveMessage(sessionId, 'assistant', ack);
@@ -433,8 +432,8 @@ async function handTaxFormReturnToIntake(
 /**
  * A lead's file when the hand-over is on (docs/PRD-whatsapp-intake-handover.md,
  * decision 2). Hand-over and, for a State B Tax lead, Tina's read-and-stage run
- * side by side so the receipt isn't held up. The IRP5 is named only when her
- * read recognises it. No case: leads never had one for an upload.
+ * side by side so the receipt isn't held up. The lead gets the plain receipt
+ * either way. No case: leads never had one for an upload.
  */
 async function handLeadFileToIntake(
     lead: any,
@@ -470,12 +469,6 @@ async function handLeadFileToIntake(
     let ack: string;
     if (!kept.landed) {
         ack = "I got the file but hit a snag passing it to the team. Please try resending in a few minutes, and your consultant will follow up if it keeps failing.";
-    } else if (read && irp5ReadRecognised(read)) {
-        ack = buildLeadIrp5Ack({
-            employerName: read.employerName,
-            assessmentYear: read.assessmentYear,
-            wrongYearNote: clientWrongYearNote(read.assessmentYear, getCurrentSaTaxYear().label),
-        });
     } else {
         ack = buildIntakeReceiptAck();
     }
@@ -1255,36 +1248,16 @@ async function processMessage(incoming: IncomingMessage, outboundPrefix?: string
         const mimeType = documentMime || document.mimeType;
         if (wamid && shouldHandOver(from)) {
             // The TTT filing agent files it (docs/PRD-whatsapp-intake-handover.md).
-            // Tina writes nothing and only confirms receipt; for an IRP5 she reads
-            // it for the advice list (decision 1), naming it only if her read
-            // recognises it.
-            // The advice read runs alongside the hand-over so the receipt isn't
-            // held up by OCR after the POST (PRD goal: receipt within 10 seconds).
-            const [kept, read] = await Promise.all([
-                handOverOrKeep(
-                    { wamid, from, fileName: document.filename, mimeType, buffer: documentBuffer, caption },
-                    { id: crmEntity.id, type: 'client' },
-                ),
-                docType === 'IRP5'
-                    ? readIrp5ForAdvice({ contactId: crmEntity.id, fileName: document.filename, mimeType, buffer: documentBuffer })
-                    : Promise.resolve(null),
-            ]);
+            // Tina writes nothing and sends the plain receipt (no advice list,
+            // 2026-12-11), so there's nothing to read.
+            const kept = await handOverOrKeep(
+                { wamid, from, fileName: document.filename, mimeType, buffer: documentBuffer, caption },
+                { id: crmEntity.id, type: 'client' },
+            );
             docFiled = kept.landed;
-            if (!kept.landed) {
-                ack = "I got the file but hit a snag passing it to the team. Please try resending in a few minutes, and your consultant will follow up if it keeps failing.";
-            } else if (read) {
-                const season = getCurrentSaTaxYear().label;
-                ack = irp5ReadRecognised(read)
-                    ? buildIrp5ReceivedAck({
-                        employerName: read.employerName,
-                        assessmentYear: read.assessmentYear ?? season,
-                        associatedDocs: read.associatedDocs,
-                        wrongYearWarning: clientWrongYearNote(read.assessmentYear, season),
-                    })
-                    : buildIntakeReceiptAck();
-            } else {
-                ack = buildIntakeReceiptAck();
-            }
+            ack = kept.landed
+                ? buildIntakeReceiptAck()
+                : "I got the file but hit a snag passing it to the team. Please try resending in a few minutes, and your consultant will follow up if it keeps failing.";
         } else if (docType === 'IRP5') {
             const result = await processClientIrp5Upload({
                 contactId: crmEntity.id,
@@ -1294,20 +1267,12 @@ async function processMessage(incoming: IncomingMessage, outboundPrefix?: string
                 buffer: documentBuffer,
             });
             if (result.status === 'error') {
-                ack = "Got your IRP5 but I hit a snag filing it. Please try resending in a few minutes — your consultant will follow up if it keeps failing.";
+                ack = "I got the file but hit a snag filing it. Please try resending in a few minutes, and your consultant will follow up if it keeps failing.";
             } else {
-                // Receipt of the cert they just sent is confirmed ALWAYS (it's
-                // on file regardless of OCR), then the full associated-docs
-                // advice list once — never a drip, never a mention of any
-                // extraction failure (Issue 26, ADR 0004).
+                // The plain receipt for every file (2026-12-11): no employer or
+                // year, no advice list. The list is still there when a client asks.
                 docFiled = true;
-                ack = buildIrp5ReceivedAck({
-                    employerName: result.employerName,
-                    assessmentYear: result.assessmentYear,
-                    associatedDocs: result.associatedDocs,
-                    // result.wrongYearWarning is written for the model; the client gets the plain note.
-                    wrongYearWarning: clientWrongYearNote(result.assessmentYear, getCurrentSaTaxYear().label),
-                });
+                ack = buildIntakeReceiptAck();
             }
         } else {
             const saved = await saveClientDocumentDirect({
@@ -1319,10 +1284,9 @@ async function processMessage(incoming: IncomingMessage, outboundPrefix?: string
                 notes: caption || undefined,
             });
             docFiled = saved.success;
-            const label = docType === 'Other' ? 'document' : docType.toLowerCase();
             ack = saved.success
-                ? `Got it — saved your ${label} ✅. Anything else I can help with?`
-                : "I got the file but hit a snag filing it. Please try resending shortly — your consultant will follow up if it keeps failing.";
+                ? buildIntakeReceiptAck()
+                : "I got the file but hit a snag filing it. Please try resending in a few minutes, and your consultant will follow up if it keeps failing.";
         }
 
         // Bad-debt hold (§8): documents are still accepted and saved, but make

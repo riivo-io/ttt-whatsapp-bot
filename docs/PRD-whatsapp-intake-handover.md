@@ -53,11 +53,10 @@ Client sends a file on WhatsApp
 │
 ├─ Fallback: a Note on the contact (today's safety net), logged loudly
 │
-├─ IRP5 by file name? Tina reads it for ADVICE ONLY (OCR + extract, no writes)
+├─ State B Tax lead? Tina reads the file; if it's an IRP5, she stages the details only (decision 2)
 │
-└─ Reply to the client
-     IRP5 read OK:   "Got your IRP5 from {employer} for {year} ✅" + the full advice list
-     anything else:  "Got it, thanks ✅ It's with our team now..."
+└─ Reply to the client, the same for every file (decision 1):
+     "Got it, thanks ✅ It's with our team now..."
 ```
 
 The agent then matches the number, reads the file, files it (or holds it for a review in My Day), ticks the list and writes the IRP5 record. It sends the client nothing for WhatsApp; Tina's receipt is the only message.
@@ -66,10 +65,10 @@ The agent then matches the number, reads the file, files it (or holds it for a r
 
 | Path | Flag off (today) | Flag on |
 |---|---|---|
-| Client sends a document or photo | File-name guess, SharePoint, new list row, Note; IRP5 also gets Tina's OCR + `riivo_irp5s` write | Hand-over. IRP5 by file name also gets a read-only advice read |
+| Client sends a document or photo | File-name guess, SharePoint, new list row, Note; IRP5 also gets Tina's OCR + `riivo_irp5s` write | Hand-over, then the plain receipt |
 | Client returns a TTT tax form | Renamed, uploaded to the year folder, timeline entry | Hand-over (the agent knows TTT forms by their PDF fields and catches blank ones). Timeline entry kept |
 | Unknown number sends a file | File dropped, sign-up template sent | Hand-over first (agent raises an Unknown sender review and keeps the file 90 days), then the sign-up template as today |
-| Lead sends a file | Claude asks the type, Note on the lead; State-B IRP5 staged in Supabase | Hand-over (the agent files it in the Lead library), then the plain receipt. No type question. For a State B Tax lead, Tina also reads the file and, if it's an IRP5, stages the details only (decision 2) and names the employer and year |
+| Lead sends a file | Claude asks the type, Note on the lead; State-B IRP5 staged in Supabase | Hand-over (the agent files it in the Lead library), then the plain receipt. No type question. For a State B Tax lead, Tina also reads the file and, if it's an IRP5, stages the details only (decision 2) |
 
 ### Numbers the agent won't take
 
@@ -87,7 +86,9 @@ Today Tina OCRs the IRP5, reads the SARS source codes and turns them into the ta
 | B. Profile only | First-time clients, the people who most need guidance, get the generic baseline list. Returning clients are fine | Cheapest. Loses the best moment to guide the client |
 | C. Wait for the agent's IRP5 record, then send the list | List arrives minutes later as a second message, or not at all if the agent holds the file for review. The client may already have left the chat | Needs polling or a callback. More moving parts |
 
-**Recommendation: A.** The list right after the IRP5 is the moment the client is engaged and holding their phone. Tina names the employer and year only when her own read confirms it's an IRP5 (it found source codes or a certificate number). If not, she sends the plain receipt and no list, so she never calls something an IRP5 that might not be one.
+~~**Recommendation: A.**~~ First recommendation, built in slice 1: the list right after the IRP5 is the moment the client is engaged.
+
+**Decided 2026-12-11 (Luc): D. No list, one plain receipt for every file.** TTT isn't ready for Tina to send the document list unprompted. Every upload, IRP5 or not, client or lead, flag on or off, gets "Got it, thanks ✅ It's with our team now...". No type, employer, year or wrong-year note is named. Tina doesn't read a client's file at all, which also saves the second OCR per IRP5. The list is still there when a client asks (`get_required_documents`). Revisit once TTT wants proactive guidance; option A is the way back.
 
 ### Decision 2: IRP5s from leads (State B: LoE signed, OTP not done)
 
@@ -152,8 +153,8 @@ If the flag is on but URL or scope is missing, Tina logs `intake_misconfigured` 
 
 ## 8. Slices
 
-1. **Slice 1 (this branch):** intake client, flag + allowlist, client documents, tax form returns, unknown numbers, read-only IRP5 advice, Note fallback.
-2. **Slice 2 (built):** leads (decision 2), including the records-only `pending_irp5s` drain.
+1. **Slice 1 (merged, #97):** intake client, flag + allowlist, client documents, tax form returns, unknown numbers, Note fallback. (The read-only IRP5 advice read was removed on 2026-12-11, decision 1.)
+2. **Slice 2 (merged, #98):** leads (decision 2), including the records-only `pending_irp5s` drain.
 3. **Slice 3:** after a stable Prod run, remove Tina's filing code and the Note safety net.
 
 ## 9. Asks for the agent team
