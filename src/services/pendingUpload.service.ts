@@ -182,53 +182,6 @@ export async function saveClientDocumentDirect(params: {
     }
 }
 
-export type Irp5AdviceRead = {
-    employerName: string | null;
-    assessmentYear: number | null;
-    certificateNumber: string | null;
-    sourceCodes: string[];
-    /** Advice list (ADR 0004), the IRP5 itself filtered out. */
-    associatedDocs: DocRecommendationItem[];
-};
-
-/**
- * Read an IRP5 for ADVICE ONLY, after the file was handed to the filing agent
- * (docs/PRD-whatsapp-intake-handover.md, decision 1). OCR + extraction + the
- * tailored "what typically helps" list. Writes nothing: the agent files the
- * cert and writes the riivo_irp5 record. Never throws; a failed read returns
- * no codes and no certificate number, and the caller sends the plain receipt.
- */
-export async function readIrp5ForAdvice(params: {
-    contactId: string;
-    fileName: string;
-    mimeType: string;
-    buffer: Buffer;
-}): Promise<Irp5AdviceRead> {
-    const empty: Irp5AdviceRead = { employerName: null, assessmentYear: null, certificateNumber: null, sourceCodes: [], associatedDocs: [] };
-    try {
-        if (!mistralService.isConfigured()) return empty;
-        const ocr = await mistralService.ocrDocument(params.fileName, params.buffer, params.mimeType || 'application/pdf');
-        const extracted = await irp5ExtractorService.extractIrp5Fields(ocr.fullMarkdown);
-
-        // Union with codes on IRP5 records already on file for the season
-        // (multi-employer). A read of source codes, not of upload status.
-        const prior = await dynamicsService.getIrp5RecordsForClient(params.contactId, getCurrentSaTaxYear().label);
-        const allCodes = Array.from(new Set([...extracted.sourceCodes, ...prior.flatMap((r: any) => inferSourceCodesFromIrp5Row(r))]));
-        const associated = await computeAssociatedDocsForClient(params.contactId, allCodes, new Date());
-
-        return {
-            employerName: extracted.employerName || null,
-            assessmentYear: typeof extracted.assessmentYear === 'number' ? extracted.assessmentYear : null,
-            certificateNumber: extracted.certificateNumber || null,
-            sourceCodes: extracted.sourceCodes,
-            associatedDocs: associated.documents.filter(d => !/^irp5\b/i.test(d.label)),
-        };
-    } catch (err: any) {
-        console.warn(`[IRP5 advice] read failed for ${params.contactId}/${params.fileName}: ${err?.message || err}`);
-        return empty;
-    }
-}
-
 export type ClientIrp5Result =
     | { status: 'error'; error: string; message: string }
     | {

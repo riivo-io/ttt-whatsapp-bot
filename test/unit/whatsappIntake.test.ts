@@ -18,7 +18,7 @@ import {
     planPendingIrp5Apply,
     toIntakeNumber,
 } from '../../src/domain/whatsappIntake';
-import { buildIntakeReceiptAck, buildLeadIrp5Ack, clientWrongYearNote, irp5ReadRecognised } from '../../src/domain/intakeReply';
+import { buildIntakeReceiptAck } from '../../src/domain/intakeReply';
 
 // ── Flag and pilot allowlist ────────────────────────────────────────────
 
@@ -93,26 +93,12 @@ test('metadata carries the agent contract fields; caption only when switched on'
 
 // ── Client replies ──────────────────────────────────────────────────────
 
-test('receipt confirms this file only: no type guess, no status claim, no em dash', () => {
+test('one plain receipt for every file: no type, employer, year or list, no status claim, no em dash', () => {
     const ack = buildIntakeReceiptAck();
-    assert.match(ack, /Got it/);
+    assert.match(ack, /^Got it, thanks ✅/);
+    assert.doesNotMatch(ack, /IRP5|tax year|•/);
     assert.doesNotMatch(ack, /outstanding|still need|missing|received all/i);
     assert.doesNotMatch(ack, /—/);
-    assert.match(buildIntakeReceiptAck({ formLabel: 'Vehicle Detail Sheet' }), /Got your Vehicle Detail Sheet/);
-});
-
-test('Tina names an IRP5 only when her read found codes or a certificate number', () => {
-    assert.equal(irp5ReadRecognised({ sourceCodes: [], certificateNumber: null }), false);
-    assert.equal(irp5ReadRecognised({ sourceCodes: ['3601'], certificateNumber: null }), true);
-    assert.equal(irp5ReadRecognised({ sourceCodes: [], certificateNumber: '1234' }), true);
-});
-
-test('wrong-year note is client-facing, and absent for the season or an unknown year', () => {
-    assert.equal(clientWrongYearNote(2027, 2027), undefined);
-    assert.equal(clientWrongYearNote(null, 2027), undefined);
-    const note = clientWrongYearNote(2026, 2027) as string;
-    assert.match(note, /2026 tax year/);
-    assert.doesNotMatch(note, /Ask the client/);
 });
 
 // --- Slice 2: leads (decision 2) ---
@@ -147,17 +133,4 @@ test("planPendingIrp5Apply: a row Tina filed herself keeps today's record + list
 test('planPendingIrp5Apply: no extracted fields means no IRP5 record', () => {
     assert.equal(planPendingIrp5Apply({ sharepoint_url: null, extracted_fields: {} }).writeIrp5Record, false);
     assert.equal(planPendingIrp5Apply({ sharepoint_url: null, extracted_fields: null }).writeIrp5Record, false);
-});
-
-test('buildLeadIrp5Ack: names employer and year, no advice list, no claim about what is outstanding', () => {
-    const ack = buildLeadIrp5Ack({ employerName: 'Acme', assessmentYear: 2026 });
-    assert.match(ack, /Got your IRP5 from Acme for the 2026 tax year/);
-    assert.match(ack, /once your eFiling is set up/);
-    assert.doesNotMatch(ack, /outstanding|still need|missing/i);
-});
-
-test('buildLeadIrp5Ack: works without employer or year, and carries the wrong-year note', () => {
-    assert.match(buildLeadIrp5Ack({}), /^Got your IRP5, thanks ✅/);
-    const note = clientWrongYearNote(2024, 2026);
-    assert.match(buildLeadIrp5Ack({ assessmentYear: 2024, wrongYearNote: note }), /Just so you know, this one reads as the 2024 tax year/);
 });
