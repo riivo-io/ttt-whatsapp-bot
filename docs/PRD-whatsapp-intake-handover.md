@@ -2,7 +2,7 @@
 
 **Author:** Luc Duval
 **Date:** 2026-12-09
-**Status:** Draft, slice 1 in build behind `WHATSAPP_INTAKE_ENABLED`
+**Status:** Draft. Slices 1 and 2 built behind `WHATSAPP_INTAKE_ENABLED`; slice 3 waits for a stable Prod run
 **Related:** [docs/document flow.md](./document%20flow.md) (how the agent files, section 2.2 is the WhatsApp door), [ADR 0004](./adr/0004-advice-only-document-guidance.md) (advice-only), agent story TTTFG-4945 (WhatsApp hand-over), Tina's SPEC-05
 
 ---
@@ -62,14 +62,14 @@ Client sends a file on WhatsApp
 
 The agent then matches the number, reads the file, files it (or holds it for a review in My Day), ticks the list and writes the IRP5 record. It sends the client nothing for WhatsApp; Tina's receipt is the only message.
 
-### Paths covered in slice 1
+### Paths covered in slices 1 and 2
 
 | Path | Flag off (today) | Flag on |
 |---|---|---|
 | Client sends a document or photo | File-name guess, SharePoint, new list row, Note; IRP5 also gets Tina's OCR + `riivo_irp5s` write | Hand-over. IRP5 by file name also gets a read-only advice read |
 | Client returns a TTT tax form | Renamed, uploaded to the year folder, timeline entry | Hand-over (the agent knows TTT forms by their PDF fields and catches blank ones). Timeline entry kept |
 | Unknown number sends a file | File dropped, sign-up template sent | Hand-over first (agent raises an Unknown sender review and keeps the file 90 days), then the sign-up template as today |
-| Lead sends a file | Claude asks the type, Note on the lead; State-B IRP5 staged in Supabase | **Unchanged in slice 1.** See decision 2 and slice 2 |
+| Lead sends a file | Claude asks the type, Note on the lead; State-B IRP5 staged in Supabase | Hand-over (the agent files it in the Lead library), then the plain receipt. No type question. For a State B Tax lead, Tina also reads the file and, if it's an IRP5, stages the details only (decision 2) and names the employer and year |
 
 ### Numbers the agent won't take
 
@@ -99,7 +99,13 @@ Today Tina stores the cert under `leads/{id}/{year}/`, stages the extracted fiel
 | **B. Hand over, and keep a records-only staging in Tina until the agent covers it (recommended)** | The file sits in the right place before and after conversion, and the IRP5 record appears the moment they convert, so they're never asked twice | Tina keeps `pending_irp5s`, but on conversion writes only the `riivo_irp5s` record (deduped by certificate number, the same key the agent uses), no list row and no SharePoint copy. Retire once the agent does it |
 | C. Keep today's lead path | No change for the client | The file lives in Tina's `leads/` folder, which the conversion flow doesn't move, so consultants won't find it next to the client's other documents |
 
-**Recommendation: B, and ask the agent team (section 9) to write the IRP5 record when a lead converts.** Slice 2 builds it; slice 1 leaves leads on today's path so nothing regresses while we confirm the details.
+**Recommendation: B, and ask the agent team (section 9) to write the IRP5 record when a lead converts.** Built in slice 2:
+
+- A State B lead's file is handed over like a client's. Alongside it, Tina reads **every** file from a State B Tax lead, not only files named IRP5, because her record is the only one the lead will get. A photo called "WhatsApp Image ..." is the usual way an IRP5 arrives.
+- If the read finds source codes or a certificate number, the details go into `pending_irp5s` with `sharepoint_url` null. A null URL marks a **records-only** row. Needs migration `20261210100000_pending_irp5s_records_only.sql`.
+- On conversion (the inbound drain or the safety-net cron), a records-only row writes the `riivo_irp5s` record and nothing else. If the contact already has a record with that certificate number, it's left as it is, so Tina never overwrites the agent's values.
+- Rows staged by Tina's own filing (flag off) keep today's behaviour: record plus list row.
+- The receipt names the employer and year only when the read recognised an IRP5, with no advice list (a lead has no profile yet).
 
 ### Decision 3: the case and consultant summary email for an upload
 
@@ -137,16 +143,17 @@ If the flag is on but URL or scope is missing, Tina logs `intake_misconfigured` 
 
 ## 7. Rollout
 
-1. Agent team sets `intakeAudience` in the UAT and Prod param files (the endpoint returns 404 until then) and assigns the `Intake.WhatsApp` app role to the tara-bot app registration.
-2. Dev: flag on, no allowlist. Send a PDF IRP5, a photo of a slip, a password-protected PDF, a TTT form and a file from an unknown number. Check the register rows, list lines and reviews in Dataverse.
-3. UAT, then Prod, with `WHATSAPP_INTAKE_PHONES` set to staff numbers. Run for a week.
-4. Remove the allowlist in Prod.
-5. Slice 3 cleanup: delete Tina's filing code (`dualWriteClientDocument`, `createTaxSubmissionDocument`, `uploadDocumentFile`, the IRP5 writes, the file-name type guess).
+1. Apply migration `20261210100000_pending_irp5s_records_only.sql` in each Supabase project before the flag goes on (migrations are applied by hand). Without it, a State B lead's IRP5 still reaches the agent, but its details aren't staged (`[IRP5 lead read] stage_failed`).
+2. Agent team sets `intakeAudience` in the UAT and Prod param files (the endpoint returns 404 until then) and assigns the `Intake.WhatsApp` app role to the tara-bot app registration.
+3. Dev: flag on, no allowlist. Send a PDF IRP5, a photo of a slip, a password-protected PDF, a TTT form, a file from an unknown number, and an IRP5 from a State B lead that you then convert. Check the register rows, list lines and reviews in Dataverse.
+4. UAT, then Prod, with `WHATSAPP_INTAKE_PHONES` set to staff numbers. Run for a week.
+5. Remove the allowlist in Prod.
+6. Slice 3 cleanup: delete Tina's filing code (`dualWriteClientDocument`, `createTaxSubmissionDocument`, `uploadDocumentFile`, the IRP5 writes, the file-name type guess, `processStateBLeadIrp5Upload` and the lead branch of `upload_irp5` / `save_document`). Keep the records-only lead staging until the agent writes lead IRP5 records on conversion (section 9, ask 3).
 
 ## 8. Slices
 
 1. **Slice 1 (this branch):** intake client, flag + allowlist, client documents, tax form returns, unknown numbers, read-only IRP5 advice, Note fallback.
-2. **Slice 2:** leads (decision 2), including the records-only `pending_irp5s` drain.
+2. **Slice 2 (built):** leads (decision 2), including the records-only `pending_irp5s` drain.
 3. **Slice 3:** after a stable Prod run, remove Tina's filing code and the Note safety net.
 
 ## 9. Asks for the agent team

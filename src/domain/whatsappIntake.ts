@@ -86,3 +86,49 @@ export function classifyIntakeResponse(status: number | undefined): IntakeOutcom
     if (status === 429 || status >= 500) return 'retry';
     return 'fail';
 }
+
+export type LeadOnboardingState = {
+    loeReceived?: boolean | null;
+    otpCompleted?: boolean | null;
+    leadType?: number | null;
+};
+
+/**
+ * State B (decision 2): a Tax lead who has signed the LoE but not finished the
+ * SARS OTP. Only these leads get their IRP5 details staged for conversion. A
+ * lead with no lead type counts as Tax, the same as the upload_irp5 gate.
+ */
+export function isStateBTaxLead(lead: LeadOnboardingState, taxLeadType: number): boolean {
+    return lead.loeReceived === true
+        && lead.otpCompleted !== true
+        && (lead.leadType == null || lead.leadType === taxLeadType);
+}
+
+export type PendingIrp5Plan = {
+    /** Write the riivo_irp5s record on the new contact. */
+    writeIrp5Record: boolean;
+    /** Add a riivo_taxsubmissionsdocuments list row pointing at Tina's SharePoint copy. */
+    writeListRow: boolean;
+    /** If a record with the same certificate number exists, leave it as it is. */
+    keepExistingRecord: boolean;
+};
+
+/**
+ * What to write when a staged lead IRP5 drains onto the new contact. A row with
+ * no SharePoint URL was staged alongside a hand-over (the agent holds the file),
+ * so it writes the IRP5 record only, and never overwrites a record already on
+ * the contact (the agent's, or one from a resend). Older rows staged by Tina's
+ * own filing keep today's behaviour: record plus list row.
+ */
+export function planPendingIrp5Apply(row: {
+    sharepoint_url: string | null;
+    extracted_fields: Record<string, unknown> | null;
+}): PendingIrp5Plan {
+    const hasFields = !!row.extracted_fields && Object.keys(row.extracted_fields).length > 0;
+    const recordsOnly = !row.sharepoint_url;
+    return {
+        writeIrp5Record: hasFields,
+        writeListRow: !recordsOnly,
+        keepExistingRecord: recordsOnly,
+    };
+}

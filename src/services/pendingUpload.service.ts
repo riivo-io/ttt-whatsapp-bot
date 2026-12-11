@@ -493,6 +493,68 @@ export async function processStateBLeadIrp5Upload(
     });
 }
 
+export type LeadIrp5Read = {
+    employerName: string | null;
+    assessmentYear: number | null;
+    certificateNumber: string | null;
+    sourceCodes: string[];
+    /** True when the details were staged for the lead's conversion. */
+    staged: boolean;
+};
+
+/**
+ * State B lead file handed to the filing agent (PRD decision 2). The agent
+ * files it in the Lead library but writes no IRP5 record for a lead, so Tina
+ * reads it and, if the read finds an IRP5 (source codes or a certificate
+ * number), stages ONLY the extracted details in pending_irp5s with no
+ * SharePoint URL. On conversion the drain writes the riivo_irp5s record and
+ * nothing else. No SharePoint copy, no Note, no list row. Never throws.
+ */
+export async function readAndStageLeadIrp5(params: {
+    leadId: string;
+    phone: string;
+    fileName: string;
+    mimeType: string;
+    buffer: Buffer;
+}): Promise<LeadIrp5Read> {
+    const empty: LeadIrp5Read = { employerName: null, assessmentYear: null, certificateNumber: null, sourceCodes: [], staged: false };
+    try {
+        if (!mistralService.isConfigured()) return empty;
+        const ocr = await mistralService.ocrDocument(params.fileName, params.buffer, params.mimeType || 'application/pdf');
+        const extracted = await irp5ExtractorService.extractIrp5Fields(ocr.fullMarkdown);
+        const read: LeadIrp5Read = {
+            employerName: extracted.employerName || null,
+            assessmentYear: typeof extracted.assessmentYear === 'number' ? extracted.assessmentYear : null,
+            certificateNumber: extracted.certificateNumber || null,
+            sourceCodes: extracted.sourceCodes || [],
+            staged: false,
+        };
+        if (read.sourceCodes.length === 0 && !read.certificateNumber) {
+            console.log(`[IRP5 lead read] not_irp5 lead=${params.leadId} file="${params.fileName}"`);
+            return read;
+        }
+        const inserted = await supabaseService.insertPendingIrp5({
+            leadId: params.leadId,
+            phoneNumber: params.phone,
+            sharepointUrl: null,
+            fileName: params.fileName,
+            certificateNumber: read.certificateNumber,
+            assessmentYear: read.assessmentYear,
+            employerName: read.employerName,
+            sourceCodes: read.sourceCodes,
+            extractedFields: extracted.riivoFields || null,
+        });
+        read.staged = !!inserted;
+        if (!inserted) {
+            console.error(`[IRP5 lead read] stage_failed lead=${params.leadId} file="${params.fileName}" cert=${read.certificateNumber || 'unknown'}`);
+        }
+        return read;
+    } catch (err: any) {
+        console.warn(`[IRP5 lead read] read failed for lead ${params.leadId}/${params.fileName}: ${err?.message || err}`);
+        return empty;
+    }
+}
+
 export function hasPendingUpload(phoneNumber: string): boolean {
     return pendingUploads.has(phoneNumber);
 }

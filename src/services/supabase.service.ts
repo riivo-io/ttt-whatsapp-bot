@@ -130,7 +130,8 @@ export interface PendingIrp5Row {
     id: string;
     lead_id: string;
     phone_number: string;
-    sharepoint_url: string;
+    /** Null for a records-only row staged alongside a hand-over to the filing agent. */
+    sharepoint_url: string | null;
     file_name: string;
     certificate_number: string | null;
     assessment_year: number | null;
@@ -827,7 +828,7 @@ class SupabaseService {
     async insertPendingIrp5(params: {
         leadId: string;
         phoneNumber: string;
-        sharepointUrl: string;
+        sharepointUrl: string | null;
         fileName: string;
         certificateNumber: string | null;
         assessmentYear: number | null;

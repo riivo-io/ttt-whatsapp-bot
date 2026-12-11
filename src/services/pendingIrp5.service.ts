@@ -1,5 +1,6 @@
 import { supabaseService, PendingIrp5Row } from './supabase.service';
 import { dynamicsService } from './dynamics.service';
+import { planPendingIrp5Apply } from '../domain/whatsappIntake';
 console.log('[boot] pendingIrp5.service: imports done');
 
 /**
@@ -12,7 +13,8 @@ console.log('[boot] pendingIrp5.service: imports done');
  *   1. creates a riivo_irp5s record under the new Contact (with cert-number
  *      dedupe against any IRP5 the Contact already has on file).
  *   2. creates a riivo_taxsubmissionsdocuments row pointing at the SharePoint
- *      URL stashed during staging.
+ *      URL stashed during staging. Skipped for a records-only row (no URL),
+ *      staged alongside a hand-over to the filing agent.
  *   3. is marked applied_to_contact_id / applied_at on success, or
  *      apply_error on failure (so the next drain can either retry or skip).
  *
@@ -55,34 +57,45 @@ async function drainForLead(leadId: string, contactId: string): Promise<number> 
 
 async function applyRowToContact(row: PendingIrp5Row, contactId: string): Promise<boolean> {
     try {
+        const plan = planPendingIrp5Apply(row);
+
         // Step 1: riivo_irp5s row (cert-number dedupe handled by createIrp5Record).
+        // A records-only row (staged alongside a hand-over to the filing agent)
+        // never overwrites a record already on the contact.
         const extracted = (row.extracted_fields || {}) as Record<string, any>;
-        const irp5Result = Object.keys(extracted).length > 0
+        const irp5Result = plan.writeIrp5Record
             ? await dynamicsService.createIrp5Record({
                 contactId,
                 filename: row.file_name,
-                sharepointUrl: row.sharepoint_url,
+                sharepointUrl: row.sharepoint_url || undefined,
                 fields: extracted,
+                keepExisting: plan.keepExistingRecord,
             })
             : { success: true, recordId: undefined, updated: false };
 
         if (!irp5Result.success) {
-            await supabaseService.markPendingIrp5Failed(row.id, `riivo_irp5s create failed: ${irp5Result.error || 'unknown'}`);
+            await supabaseService.markPendingIrp5Failed(row.id, `riivo_irp5s create failed: ${(irp5Result as any).error || 'unknown'}`);
             return false;
         }
 
-        // Step 2: riivo_taxsubmissionsdocuments row.
-        const tsdNotes = `Uploaded via WhatsApp Bot pre-conversion (lead ${row.lead_id}). File: ${row.file_name}.`;
-        const tsdResult = await dynamicsService.createTaxSubmissionDocument({
-            contactId,
-            canonicalDocType: 'IRP5',
-            fileReferenceUrl: row.sharepoint_url,
-            documentNotes: tsdNotes,
-            triggeredBy: contactId,
-        });
-        if (!tsdResult.success) {
-            console.warn(`[PendingIrp5] taxsubmissionsdocuments row create failed for ${contactId} — file at ${row.sharepoint_url} but irp5s row was written`);
-            // Don't treat this as a hard failure — the cert + file are already in CRM.
+        // Step 2: riivo_taxsubmissionsdocuments row, only for rows Tina filed
+        // herself. The agent holds a records-only row's file in the Lead
+        // library, which TTT's conversion flow moves to the contact.
+        if (plan.writeListRow && row.sharepoint_url) {
+            const tsdNotes = `Uploaded via WhatsApp Bot pre-conversion (lead ${row.lead_id}). File: ${row.file_name}.`;
+            const tsdResult = await dynamicsService.createTaxSubmissionDocument({
+                contactId,
+                canonicalDocType: 'IRP5',
+                fileReferenceUrl: row.sharepoint_url,
+                documentNotes: tsdNotes,
+                triggeredBy: contactId,
+            });
+            if (!tsdResult.success) {
+                console.warn(`[PendingIrp5] taxsubmissionsdocuments row create failed for ${contactId} — file at ${row.sharepoint_url} but irp5s row was written`);
+                // Don't treat this as a hard failure — the cert + file are already in CRM.
+            }
+        } else {
+            console.log(`[PendingIrp5] records_only row=${row.id} contact=${contactId} cert=${row.certificate_number || 'unknown'} irp5=${irp5Result.recordId || 'none'}`);
         }
 
         await supabaseService.markPendingIrp5Applied(row.id, contactId);
