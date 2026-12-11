@@ -3,7 +3,9 @@ import { metaWhatsAppService } from '../services/meta.service';
 import { dynamicsService, REQUEST_STATUSCODE } from '../services/dynamics.service';
 import { supabaseService, BadDebtDetail } from '../services/supabase.service';
 import { invoiceGenService, buildInvoiceGenPayload } from '../services/invoiceGen.service';
-import { stagePendingUpload, peekPendingUpload, clearPendingUpload, saveClientDocumentDirect, processClientIrp5Upload } from '../services/pendingUpload.service';
+import { stagePendingUpload, peekPendingUpload, clearPendingUpload, saveClientDocumentDirect, processClientIrp5Upload, readIrp5ForAdvice } from '../services/pendingUpload.service';
+import { shouldHandOver, handOverOrKeep } from '../services/whatsappIntake.service';
+import { buildIntakeReceiptAck, clientWrongYearNote, irp5ReadRecognised } from '../domain/intakeReply';
 import { inferDocTypeFromFilename } from '../utils/docTypeMapping';
 import { pendingIrp5Service } from '../services/pendingIrp5.service';
 import { caseService } from '../services/case.service';
@@ -317,6 +319,11 @@ async function handleTaxFormReturn(
         console.warn(`[TaxForms] return_skip_no_staged phone=${phoneNumber}`);
         return;
     }
+    if (incomingWamid && shouldHandOver(phoneNumber)) {
+        await handTaxFormReturnToIntake(crmEntity, phoneNumber, sessionId, incomingText, crmRequestId, formMatch, source, incomingWamid, staged);
+        return;
+    }
+
     const spec = matchFormByFilename(formMatch.filenamePrefix) || null;
     const formSpec = spec || (formMatch as any);
 
@@ -370,6 +377,52 @@ async function handleTaxFormReturn(
     const ackWamid = await metaWhatsAppService.sendMessage(phoneNumber, ack);
     try {
         await dynamicsService.logMessage(crmEntity as any, incomingText || '(document)', 'Incoming', phoneNumber, crmRequestId, incomingWamid);
+        await dynamicsService.logMessage(crmEntity as any, ack, 'Outgoing', phoneNumber, crmRequestId, ackWamid);
+    } catch (e) {
+        console.warn('[Processor] Tax-form return log failed:', (e as Error).message);
+    }
+}
+
+/**
+ * Tax form return when the hand-over is on: the filing agent recognises TTT's
+ * forms by their PDF fields (and catches blank ones), so Tina hands the file
+ * over untouched, keeps the timeline entry for the consultant and confirms
+ * receipt without naming a year.
+ */
+async function handTaxFormReturnToIntake(
+    crmEntity: { id: string; fullname: string; type: string },
+    phoneNumber: string,
+    sessionId: string,
+    incomingText: string,
+    crmRequestId: string | null,
+    formMatch: { key: string; label: string },
+    source: 'filename' | 'context',
+    wamid: string,
+    staged: { fileName: string; mimeType: string; buffer: Buffer },
+): Promise<void> {
+    const kept = await handOverOrKeep(
+        { wamid, from: phoneNumber, fileName: staged.fileName, mimeType: staged.mimeType, buffer: staged.buffer },
+        { id: crmEntity.id, type: crmEntity.type },
+    );
+    clearPendingUpload(phoneNumber);
+
+    if (kept.landed) {
+        try {
+            await dynamicsService.logTaxFormReceivedFromContact(crmEntity.id, formMatch.label, staged.fileName, crmEntity.id);
+        } catch (e: any) {
+            console.warn(`[TaxForms] return_timeline_failed key=${formMatch.key} err=${e?.message || e}`);
+        }
+    }
+    console.log(`[TaxForms] return_handed_over key=${formMatch.key} clientId=${crmEntity.id} source=${source} via=${kept.via}`);
+
+    const ack = kept.landed
+        ? buildIntakeReceiptAck({ formLabel: formMatch.label })
+        : "I got the file but hit a snag passing it to the team. Please try resending in a few minutes, and your consultant will follow up if it keeps failing.";
+    await supabaseService.saveMessage(sessionId, 'user', incomingText);
+    await supabaseService.saveMessage(sessionId, 'assistant', ack);
+    const ackWamid = await metaWhatsAppService.sendMessage(phoneNumber, ack);
+    try {
+        await dynamicsService.logMessage(crmEntity as any, incomingText || '(document)', 'Incoming', phoneNumber, crmRequestId, wamid);
         await dynamicsService.logMessage(crmEntity as any, ack, 'Outgoing', phoneNumber, crmRequestId, ackWamid);
     } catch (e) {
         console.warn('[Processor] Tax-form return log failed:', (e as Error).message);
@@ -912,6 +965,17 @@ async function processMessage(incoming: IncomingMessage, outboundPrefix?: string
         // follow-up, no ID number asked). Off unless CLAIMS_ENABLED=true.
         if (!document && await handleUnknownNumberClaim(from, effectiveText)) return;
 
+        // A file from an unknown number goes to the filing agent, which raises an
+        // Unknown sender review and keeps the file until someone links it
+        // (docs/PRD-whatsapp-intake-handover.md). The sign-up reply below still goes out.
+        if (document && documentBuffer && wamid && shouldHandOver(from)) {
+            await handOverOrKeep(
+                { wamid, from, fileName: document.filename, mimeType: documentMime || document.mimeType, buffer: documentBuffer, caption: (text || '').trim() },
+                null,
+            );
+            clearPendingUpload(from);
+        }
+
         const codeMatch = effectiveText.match(REFERRAL_CODE_PATTERN);
         const code = codeMatch ? codeMatch[1] : null;
         const isReferralInbound = !!code || REFERRAL_KEYWORD_PATTERN.test(effectiveText);
@@ -1127,7 +1191,40 @@ async function processMessage(incoming: IncomingMessage, outboundPrefix?: string
 
         let ack: string;
         let docFiled = false;
-        if (docType === 'IRP5') {
+        const mimeType = documentMime || document.mimeType;
+        if (wamid && shouldHandOver(from)) {
+            // The TTT filing agent files it (docs/PRD-whatsapp-intake-handover.md).
+            // Tina writes nothing and only confirms receipt; for an IRP5 she reads
+            // it for the advice list (decision 1), naming it only if her read
+            // recognises it.
+            // The advice read runs alongside the hand-over so the receipt isn't
+            // held up by OCR after the POST (PRD goal: receipt within 10 seconds).
+            const [kept, read] = await Promise.all([
+                handOverOrKeep(
+                    { wamid, from, fileName: document.filename, mimeType, buffer: documentBuffer, caption },
+                    { id: crmEntity.id, type: 'client' },
+                ),
+                docType === 'IRP5'
+                    ? readIrp5ForAdvice({ contactId: crmEntity.id, fileName: document.filename, mimeType, buffer: documentBuffer })
+                    : Promise.resolve(null),
+            ]);
+            docFiled = kept.landed;
+            if (!kept.landed) {
+                ack = "I got the file but hit a snag passing it to the team. Please try resending in a few minutes, and your consultant will follow up if it keeps failing.";
+            } else if (read) {
+                const season = getCurrentSaTaxYear().label;
+                ack = irp5ReadRecognised(read)
+                    ? buildIrp5ReceivedAck({
+                        employerName: read.employerName,
+                        assessmentYear: read.assessmentYear ?? season,
+                        associatedDocs: read.associatedDocs,
+                        wrongYearWarning: clientWrongYearNote(read.assessmentYear, season),
+                    })
+                    : buildIntakeReceiptAck();
+            } else {
+                ack = buildIntakeReceiptAck();
+            }
+        } else if (docType === 'IRP5') {
             const result = await processClientIrp5Upload({
                 contactId: crmEntity.id,
                 contactFullName: crmEntity.fullname || '',
@@ -1147,7 +1244,8 @@ async function processMessage(incoming: IncomingMessage, outboundPrefix?: string
                     employerName: result.employerName,
                     assessmentYear: result.assessmentYear,
                     associatedDocs: result.associatedDocs,
-                    wrongYearWarning: result.wrongYearWarning,
+                    // result.wrongYearWarning is written for the model; the client gets the plain note.
+                    wrongYearWarning: clientWrongYearNote(result.assessmentYear, getCurrentSaTaxYear().label),
                 });
             }
         } else {
