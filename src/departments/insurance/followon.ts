@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/followon.ts (commit 409c99f). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/followon.ts (commit 6d6b5f1). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5176: the claim conversation after the acknowledgement (SPEC-04 "Tina's claim walkthrough" steps 7 to 9).
 // claimTurn() in claim.ts ends with { state: null, claim } once the FNOL acknowledgement is sent; this file takes over
@@ -47,6 +47,7 @@
 import { clientQuestionDetail, DEPARTMENT, FNOL_TEMPLATE, OWN_PLUMBER_NOTE, ownPlumberDetail, PACK_FOLLOW_UP, toBrokerText, YES_NO, type AgentActionRow, type Choice, type Conversation, type Outbound, type Owner } from './claim';
 import type { AnswerRecord, ClaimAnswers, ClaimForm, QuestionItem, RequestClaimSignature } from './contracts';
 import type { FlagTrigger } from './flags';
+import type { FormChoice } from './formchoice';
 import type { OutstandingList } from './outstanding';
 import { formatProblem } from './formats';
 import { blockedBy, claimGate } from './gate';
@@ -144,6 +145,11 @@ export interface FollowOnPorts {
   loadClaim(claimId: string): Promise<FollowOnClaim>;
   /** The active riivo_claimform for this provider and claim type, or null. */
   activeClaimForm(providerId: string, claimType: ClaimType): Promise<StoredClaimForm | null>;
+  /**
+   * 14 Dec 2026: every active form for this provider and claim type, oldest first, for the claim link's "which form?" step.
+   * Optional: only the link asks.
+   */
+  claimFormChoices?(providerId: string, claimType: ClaimType): Promise<FormChoice[]>;
   /** The generic row (provider null): an insurer with no mapped form. */
   genericClaimForm(): Promise<StoredClaimForm>;
   claimForm(id: string): Promise<StoredClaimForm>;
@@ -271,6 +277,8 @@ export type FollowOnInput =
   /** Right after claimTurn() opened the claim. `describedAsTheft`: Claude read the description as a theft, burglary or hijacking. */
   | {
     kind: 'start'; claimId: string; describedAsTheft: boolean;
+    /** 14 Dec 2026: the form the client picked on the claim link (one of claimFormChoices). Else the active form for the provider and claim type. */
+    formId?: string;
     /** TTTFG-5184: files the client sent before saying yes to "Is this a new claim?", kept for the new claim. */
     files?: ResumeFile[];
     /** TTTFG-4830: form answers Claude read from what the client said while reporting the claim. */
@@ -2241,8 +2249,12 @@ export async function followOnTurn(
 
   let form: StoredClaimForm;
   if (input.kind === 'start' || !claim.claimFormId) {
-    // TTTFG-5254 step 2: the active form for the provider and claim type, else the generic row.
-    form = (await ports.activeClaimForm(claim.providerId, claim.claimType)) ?? (await ports.genericClaimForm());
+    // TTTFG-5254 step 2: the active form for the provider and claim type, else the generic row. The claim link's client may
+    // have picked one of the insurer's forms for this kind of claim: it counts only while it is still one of them.
+    const picked = input.kind === 'start' && input.formId && ports.claimFormChoices
+      ? (await ports.claimFormChoices(claim.providerId, claim.claimType)).find((c) => c.id === input.formId) : undefined;
+    form = picked ? await ports.claimForm(picked.id)
+      : (await ports.activeClaimForm(claim.providerId, claim.claimType)) ?? (await ports.genericClaimForm());
     await ports.setClaimForm(claimId, form.id);
   } else {
     form = await ports.claimForm(claim.claimFormId);

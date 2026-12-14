@@ -563,7 +563,7 @@ export async function claimsFormDone(deps: ClaimsDemoDeps, phone: string, claimI
  */
 export async function linkClaimFollowOn(
     deps: ClaimsDemoDeps, phone: string, contactId: string, requestId: string,
-    input: { kind: 'start'; claimId: string; describedAsTheft: boolean } | { kind: 'resume'; claimId: string }, now: Date,
+    input: { kind: 'start'; claimId: string; describedAsTheft: boolean; formId?: string } | { kind: 'resume'; claimId: string }, now: Date,
 ): Promise<void> {
     const existing = await deps.load(phone);
     const same = !!existing && existing.contactId === contactId;

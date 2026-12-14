@@ -38,7 +38,8 @@ interface World {
     store: ReturnType<typeof memoryClaimLinkStore>;
     sms: { to: string; body: string }[];
     requests: NumberRequest[];
-    opened: { contactId: string; policy: Policy; claimType: string }[];
+    opened: { contactId: string; policy: Policy; claimType: string; formId?: string }[];
+    forms: { id: string; label: string }[];
     continued: string[];
     open: OpenClaimRef[];
     policies: Policy[];
@@ -46,11 +47,11 @@ interface World {
     close: () => Promise<void>;
 }
 
-async function world(o: { policies?: Policy[]; smsOk?: boolean } = {}): Promise<World & { gateway: { ok: boolean } }> {
+async function world(o: { policies?: Policy[]; smsOk?: boolean; forms?: { id: string; label: string }[]; formsFail?: boolean } = {}): Promise<World & { gateway: { ok: boolean } }> {
     const store = memoryClaimLinkStore();
     const clock = { now: new Date('2026-12-07T10:00:00Z') };
     const gateway = { ok: o.smsOk ?? true };
-    const w = { store, sms: [], requests: [], opened: [], continued: [], open: [], policies: o.policies ?? [MOTOR, HOME], clock, gateway } as unknown as World & { gateway: { ok: boolean } };
+    const w = { store, sms: [], requests: [], opened: [], continued: [], open: [], forms: o.forms ?? [], policies: o.policies ?? [MOTOR, HOME], clock, gateway } as unknown as World & { gateway: { ok: boolean } };
     const deps: ClaimLinkDeps = {
         store, secret: 's'.repeat(32), publicUrl: 'http://localhost', now: () => clock.now,
         findClient: async (id) => (id === ID_CLIENT ? { contactId: 'contact-1', mobile: PHONE } : id === ID_NO_MOBILE ? { contactId: 'contact-2', mobile: null } : null),
@@ -59,8 +60,9 @@ async function world(o: { policies?: Policy[]; smsOk?: boolean } = {}): Promise<
         policies: async () => w.policies,
         openClaims: async () => w.open,
         continueClaim: async ({ claimId }) => { w.continued.push(claimId); return { url: `http://localhost/claim-form/continue-${claimId}` }; },
-        openClaim: async ({ contactId, policy, claimType }) => {
-            w.opened.push({ contactId, policy, claimType });
+        formChoices: async () => { if (o.formsFail) throw new Error('CRM down'); return w.forms; },
+        openClaim: async ({ contactId, policy, claimType, formId }) => {
+            w.opened.push({ contactId, policy, claimType, ...(formId ? { formId } : {}) });
             return { claimId: 'claim-new', reference: 'CLM-0001', url: 'http://localhost/claim-form/new-token' };
         },
         contactNumber: '010 000 0000',
@@ -687,4 +689,54 @@ test('Developer test 7 Dec: each choice is a card with its marker beside the tex
     const one = policyPage('Car accident', [{ id: 'p1', insurer: 'Discovery Insure', cover: 'Motor', number: 'DI-LINK-0195' }]);
     assert.match(one, /value="p1" checked required/);
     assert.match(one, /<b>Discovery Insure<\/b><small>Motor · <span class="num">DI-LINK-0195<\/span><\/small>/);
+});
+
+// 14 Dec 2026 (the user): the link is the main way in, so the client picks the insurer's form themselves.
+const HOWDIE_FORMS = [
+    { id: 'form-property', label: 'Home or belongings: lost, stolen or damaged' },
+    { id: 'form-geyser', label: 'Burst or leaking geyser' },
+];
+
+test('forms: with several forms for the kind of claim the confirm page asks what happened, the first ticked', async () => {
+    const w = await world({ forms: HOWDIE_FORMS });
+    try {
+        const b = await verified(w);
+        await b.post('/claim/type', { type: '3' });
+        const r = await b.post('/claim/policy', { policy: HOME.id });
+        assert.match(r.text, /What happened\?/);
+        assert.match(r.text, /<input type="radio" name="form" value="form-property" checked required>/);
+        assert.match(r.text, /name="form" value="form-geyser" required>/);
+        assert.match(r.text, /Burst or leaking geyser/);
+    } finally { await w.close(); }
+});
+
+test('forms: the picked form goes to the claim; a form that is not one of them, or none, opens nothing', async () => {
+    const w = await world({ forms: HOWDIE_FORMS });
+    try {
+        const b = await verified(w);
+        await b.post('/claim/type', { type: '3' });
+        const none = await b.post('/claim/start', { policy: HOME.id });
+        assert.match(none.text, /Please pick what happened/);
+        const wrong = await b.post('/claim/start', { policy: HOME.id, form: 'form-of-another-insurer' });
+        assert.match(wrong.text, /Please pick what happened/);
+        assert.equal(w.opened.length, 0);
+        const ok = await b.post('/claim/start', { policy: HOME.id, form: 'form-geyser' });
+        assert.equal(ok.res.status, 303);
+        assert.deepEqual(w.opened.map((o) => o.formId), ['form-geyser']);
+    } finally { await w.close(); }
+});
+
+test('forms: one form, no forms, or a CRM read that fails: no question, and the usual form', async () => {
+    for (const o of [{ forms: [HOWDIE_FORMS[0]] }, { forms: [] }, { forms: HOWDIE_FORMS, formsFail: true }]) {
+        const w = await world(o);
+        try {
+            const b = await verified(w);
+            await b.post('/claim/type', { type: '3' });
+            const r = await b.post('/claim/policy', { policy: HOME.id });
+            assert.doesNotMatch(r.text, /What happened/);
+            const start = await b.post('/claim/start', { policy: HOME.id, form: 'form-geyser' });
+            assert.equal(start.res.status, 303);
+            assert.equal(w.opened[0].formId, undefined);
+        } finally { await w.close(); }
+    }
 });
