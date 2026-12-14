@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/formchoice.ts (commit 6d6b5f1). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/formchoice.ts (commit e59a166). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 /**
  * 14 Dec 2026 (the user): the claim link is becoming the main way a client reaches their forms, so on the link the client
@@ -13,6 +13,7 @@ export interface FormChoice { id: string; label: string }
  * insurer's name in front ("Howdie fast track geyser" -> "Fast track geyser").
  */
 const LABELS: Record<string, string> = {
+  'Howdie motor accident': 'Car accident or damage',
   'Howdie property loss or damage': 'Home or belongings: lost, stolen or damaged',
   'Howdie fast track geyser': 'Burst or leaking geyser',
   'Howdie motor extension': 'Car radio, locks or keys',
