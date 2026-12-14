@@ -47,6 +47,7 @@ const STYLE = `<style>
 body.cl { height:auto; min-height:100%; }
 .cl .app { height:auto; min-height:100vh; min-height:100dvh; }
 .cl .body { padding:24px 20px 32px; overflow:visible; flex:1; display:grid; gap:18px; align-content:start; }
+.cl .body h2 { margin:6px 0 0; font-size:17px; line-height:1.3; color:var(--ink); font-weight:600; }
 .cl .body h1 { margin:0; font-size:23px; line-height:1.25; color:var(--ink); font-weight:600; letter-spacing:-.02em; }
 .cl .body p { margin:0; color:var(--text); font-size:16px; line-height:1.55; }
 .cl .eyebrow { font:500 12px/1 var(--mono); letter-spacing:.08em; text-transform:uppercase; color:var(--accent-deep); margin-bottom:-8px; }
@@ -222,11 +223,17 @@ export function openClaimPage(reference: string, claimId: string): string {
 <a class="btn plain" href="/claim/type"${busy('One moment…')}>Pick another claim type</a>`);
 }
 
-/** AC 9: the client confirms the claim type and the policy. */
-export function confirmPage(typeTitle: string, policy: { id: string; label: string }): string {
-    return page('Start your claim', `<h1>Start your claim</h1>
+/**
+ * AC 9: the client confirms the claim type and the policy. 14 Dec 2026: when the insurer has several forms for this kind of
+ * claim, "What happened?" lists them, the first (the one WhatsApp would use) ticked.
+ */
+export function confirmPage(typeTitle: string, policy: { id: string; label: string }, forms: readonly { id: string; label: string }[] = [], problem?: string): string {
+    const pick = forms.length
+        ? `<h2>What happened?</h2><div class="choices">${forms.map((f, i) => choice('form', f.id, `<b>${esc(f.label)}</b>`, i === 0)).join('\n')}</div>`
+        : '';
+    return page('Start your claim', `<h1>Start your claim</h1>${notice(problem)}
 <div class="summary"><div><span>Claim type</span><b>${esc(typeTitle)}</b></div><div><span>Policy</span><b>${esc(policy.label)}</b></div></div>
-<form method="post" action="/claim/start"><input type="hidden" name="policy" value="${esc(policy.id)}"><button class="btn" type="submit"${busy('Starting your claim…')}>Start my claim</button></form>
+<form method="post" action="/claim/start"><input type="hidden" name="policy" value="${esc(policy.id)}">${pick}<button class="btn" type="submit"${busy('Starting your claim…')}>Start my claim</button></form>
 <a class="btn plain" href="/claim/type"${busy('One moment…')}>Change something</a>`);
 }
 

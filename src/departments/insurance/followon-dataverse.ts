@@ -1,4 +1,4 @@
-// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/followon-dataverse.ts (commit 409c99f). Do not edit here:
+// GENERATED COPY of ttt-preseason-agent/src/departments/insurance/followon-dataverse.ts (commit 6d6b5f1). Do not edit here:
 // change the source and run scripts/sync-insurance-package.sh. Replaced by the shared package in TTTFG-4830.
 // TTTFG-5176: the follow-on's ports (followon.ts FollowOnPorts) against Dataverse, in the style of TTTFG-5168's
 // dataverse.ts: the host passes its Dataverse call (`Dv`), its WhatsApp send and where files go, so this file runs
@@ -21,6 +21,7 @@ import { fromColumns } from './claimform';
 import { ClaimFormSchema, type ClaimAnswers, type RequestClaimSignature } from './contracts';
 import { dataverseClaimPorts, type Dv } from './dataverse';
 import { raiseClaimFlags } from './flags';
+import { formChoices, isLinkOnly } from './formchoice';
 import { dataverseFlagPorts } from './flags-dataverse';
 import { FOR_TTT_TO_GET, READY_TO_REGISTER, type ClaimStatus, type ClientFile, type FollowOnClaim, type FollowOnPorts, type SignatureStatus, type StoredClaimForm } from './followon';
 import { OUTSTANDING_COLUMN, parseOutstanding, type OutstandingList } from './outstanding';
@@ -242,7 +243,18 @@ export function dataverseFollowOnPorts(o: FollowOnDataverseOptions): FollowOnPor
 
     async activeClaimForm(providerId, claimType) {
       const r = await forms(`statecode eq 0 and _riivo_provider_value eq ${guid(providerId)} and riivo_claimtype eq ${CLAIM_TYPE_OF[claimType]}`);
-      return r.value[0] ? claimFormOf(r.value[0]) : null;
+      // Forms only the claim link's client can pick (a geyser, a car radio) are never chosen for the claim.
+      const row = r.value.find((x) => !isLinkOnly(x.riivo_name));
+      return row ? claimFormOf(row) : null;
+    },
+
+    async claimFormChoices(providerId, claimType) {
+      const r = await forms(`statecode eq 0 and _riivo_provider_value eq ${guid(providerId)} and riivo_claimtype eq ${CLAIM_TYPE_OF[claimType]}`);
+      const rows = r.value.map((x) => ({ id: x.riivo_claimformid, name: x.riivo_name }));
+      // The generic row is only read when it could be offered: every active form here is link-only.
+      const generic = rows.length && rows.every((x) => isLinkOnly(x.name))
+        ? (await forms('statecode eq 0 and _riivo_provider_value eq null and riivo_claimtype eq null')).value[0] : undefined;
+      return formChoices(rows, generic ? { id: generic.riivo_claimformid } : undefined);
     },
 
     async genericClaimForm() {

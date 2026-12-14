@@ -729,6 +729,11 @@ export function claimLinkCrm() {
             return email ? { email, firstName: owner.name } : null;
         },
         contactUrl: (contactId: string) => `${claimsCrmUrl()}/main.aspx?pagetype=entityrecord&etn=contact&id=${contactId}`,
+        /** 14 Dec 2026: the insurer's forms for this kind of claim, oldest first (the one WhatsApp would use first). */
+        async formChoices(policy: Policy, claimType: ClaimType): Promise<{ id: string; label: string }[]> {
+            const forms = ports('', '').claimFormChoices;
+            return forms ? forms(policy.providerId, claimType) : [];
+        },
         continueClaim: continueClaimFromLink,
         openClaim: openClaimFromLink,
     };
@@ -756,15 +761,15 @@ function quietLinkChannels(): { ch: DemoChannels; url: () => string | undefined 
  * that fails is logged and the client still gets the form: the claim is never left without its follow-on on purpose,
  * and continueClaimFromLink rebuilds it if saving it failed.
  */
-async function openClaimFromLink(input: { contactId: string; phone: string; policy: Policy; claimType: ClaimType }): Promise<{ claimId: string; reference: string; url: string }> {
+async function openClaimFromLink(input: { contactId: string; phone: string; policy: Policy; claimType: ClaimType; formId?: string }): Promise<{ claimId: string; reference: string; url: string }> {
     const { ch, url } = quietLinkChannels();
     const now = new Date();
-    const { contactId, phone, policy, claimType } = input;
+    const { contactId, phone, policy, claimType, formId } = input;
     const requestId = (await openDemoRequest(ch.dv, contactId, phone, `Claim opened on the claim link (${claimType}).`)) ?? '';
     const ports = demoPorts(ch, phone, contactId, () => {});
     const made = await openLinkClaim(ports, { contactId, policy, claimType, at: now.toISOString() });
     try {
-        await linkClaimFollowOn(deps(phone, contactId, ch, newDemoLog()), phone, contactId, requestId, { kind: 'start', claimId: made.id, describedAsTheft: claimType === 'Motor theft' }, now);
+        await linkClaimFollowOn(deps(phone, contactId, ch, newDemoLog()), phone, contactId, requestId, { kind: 'start', claimId: made.id, describedAsTheft: claimType === 'Motor theft', ...(formId ? { formId } : {}) }, now);
     } catch (e) {
         console.error(`[ClaimLink] claim ${made.reference} is open, but its follow-on wasn't saved: ${(e as Error).message}`);
     }

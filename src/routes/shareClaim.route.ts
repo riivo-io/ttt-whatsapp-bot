@@ -28,6 +28,7 @@ import express, { Router, type Request, type Response } from 'express';
 import crypto from 'crypto';
 import { CLAIM_CATEGORIES, policiesFor, type ClaimType, type Policy } from '../departments/insurance/walkthrough';
 import { shortInsurer } from '../departments/insurance/claim';
+import type { FormChoice } from '../departments/insurance/formchoice';
 import { clientIp } from './signing.route';
 import {
     CODE_CHECKS, CODE_GAP_CHECK, codeHash, codeMessage, CODE_MINUTES, EMAIL_CHECKS, GUESS_CHECKS, hmac, ID_CHECKS, ipKey, lastThree, MAX_WRONG_CODES,
@@ -71,8 +72,13 @@ export interface ClaimLinkDeps {
     openClaims(contactId: string): Promise<OpenClaimRef[]>;
     /** A fresh guided-form link for an open claim of this contact (AC 8). */
     continueClaim(input: { claimId: string; contactId: string; phone: string }): Promise<{ url: string }>;
-    /** Opens the claim (AC 9) and its guided form (AC 10). */
-    openClaim(input: { contactId: string; phone: string; policy: Policy; claimType: ClaimType }): Promise<{ claimId: string; reference: string; url: string }>;
+    /** Opens the claim (AC 9) and its guided form (AC 10), on the form the client picked when the insurer has several for this kind of claim. */
+    openClaim(input: { contactId: string; phone: string; policy: Policy; claimType: ClaimType; formId?: string }): Promise<{ claimId: string; reference: string; url: string }>;
+    /**
+     * 14 Dec 2026: the insurer's forms for this kind of claim, oldest first. More than one and the client picks the form
+     * themselves (a burst geyser, a wheel and tyre); one or none and there is nothing to pick. Optional.
+     */
+    formChoices?(policy: Policy, claimType: ClaimType): Promise<FormChoice[]>;
     /** A number the client can call TTT on, when there is one (the no-policy page). */
     contactNumber?: string | null;
 }
@@ -456,6 +462,15 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         return policy ? { category, policy } : null;
     }
 
+    /** The forms to pick from for a policy and kind of claim: only when there are several; a read that fails means the usual form. */
+    async function choicesFor(d: ClaimLinkDeps, pick: { category: { claimType: ClaimType }; policy: Policy }): Promise<FormChoice[]> {
+        const all = await d.formChoices?.(pick.policy, pick.category.claimType).catch((e) => {
+            console.error('[ClaimLink] form choices failed:', (e as Error).message);
+            return [] as FormChoice[];
+        });
+        return all && all.length > 1 ? all : [];
+    }
+
     // AC 8: an open claim on the policy is the way on; otherwise AC 9's confirmation.
     router.post('/policy', form, handle(async (d, req, res) => {
         const s = await session(d, req);
@@ -464,7 +479,7 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         if (!pick) return render(d, req, res, s, 'Please pick one of your policies.');
         const open = claims.find((c) => c.policyId === pick.policy.id);
         if (open) return html(res, openClaimPage(open.reference, open.id));
-        html(res, confirmPage(pick.category.title, { id: pick.policy.id, label: policyLabel(pick.policy) }));
+        html(res, confirmPage(pick.category.title, { id: pick.policy.id, label: policyLabel(pick.policy) }, await choicesFor(d, pick)));
     }));
 
     router.post('/continue', form, handle(async (d, req, res) => {
@@ -489,10 +504,16 @@ export function claimLinkRouter(getDeps: () => ClaimLinkDeps | null): Router {
         if (!pick) return render(d, req, res, s, 'Please pick one of your policies.');
         const open = claims.find((c) => c.policyId === pick.policy.id);
         if (open) return html(res, openClaimPage(open.reference, open.id));
+        // 14 Dec 2026: with several forms for this kind of claim the client must pick one, and only one of them counts.
+        const choices = await choicesFor(d, pick);
+        const formId = String(req.body?.form ?? '');
+        if (choices.length && !choices.some((c) => c.id === formId)) {
+            return html(res, confirmPage(pick.category.title, { id: pick.policy.id, label: policyLabel(pick.policy) }, choices, 'Please pick what happened.'));
+        }
         // Marked before the claim is made, only while unmarked, so a double tap or a second tab can't make two.
         if (!(await d.store.claimSlot(s.id, OPENING))) return see(res);
         try {
-            const made = await d.openClaim({ contactId: s.contact_id!, phone: s.phone!, policy: pick.policy, claimType: pick.category.claimType });
+            const made = await d.openClaim({ contactId: s.contact_id!, phone: s.phone!, policy: pick.policy, claimType: pick.category.claimType, ...(choices.length ? { formId } : {}) });
             await Promise.all([
                 d.store.updateSession(s.id, { claim_id: made.claimId }),
                 event(d, req, s, 'claim-opened', { claimId: made.claimId, reference: made.reference }),
